@@ -28,7 +28,7 @@ class MemoryVectorStore(VectorStore):
         if chunks and self._dimension is None:
             self.ensure_schema(len(vectors[0]))
         with self._lock:
-            for chunk, vector in zip(chunks, vectors):
+            for chunk, vector in zip(chunks, vectors, strict=False):
                 array = np.asarray(vector, dtype=np.float32)
                 if array.shape != (self._dimension,):
                     raise ValueError("Invalid vector dimension")
@@ -55,9 +55,7 @@ class MemoryVectorStore(VectorStore):
             return False
         if filters.published_from and (not chunk.publication_date or chunk.publication_date < filters.published_from):
             return False
-        if filters.published_to and (not chunk.publication_date or chunk.publication_date > filters.published_to):
-            return False
-        return True
+        return not (filters.published_to and (not chunk.publication_date or chunk.publication_date > filters.published_to))
 
     def search(
         self,

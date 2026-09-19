@@ -81,7 +81,7 @@ class QdrantVectorStore(VectorStore):
                     "chunk": chunk.model_dump(mode="json"),
                 },
             )
-            for chunk, vector in zip(chunks, vectors)
+            for chunk, vector in zip(chunks, vectors, strict=False)
         ]
         for batch in batched(points, self.settings.vector_batch_size):
             self.client.upsert(collection_name=self.collection, points=batch, wait=True)
@@ -157,11 +157,7 @@ class QdrantVectorStore(VectorStore):
             not chunk.publication_date or chunk.publication_date < filters.published_from
         ):
             return False
-        if filters.published_to and (
-            not chunk.publication_date or chunk.publication_date > filters.published_to
-        ):
-            return False
-        return True
+        return not (filters.published_to and (not chunk.publication_date or chunk.publication_date > filters.published_to))
 
     def search(
         self,

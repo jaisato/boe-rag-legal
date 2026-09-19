@@ -40,7 +40,7 @@ class BoeClient:
     def close(self) -> None:
         self._client.close()
 
-    def __enter__(self) -> "BoeClient":
+    def __enter__(self) -> BoeClient:
         return self
 
     def __exit__(self, *_: object) -> None:

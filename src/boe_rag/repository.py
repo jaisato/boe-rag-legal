@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from boe_rag.models import Chunk, LegalDocument
 from boe_rag.utils import json_dump

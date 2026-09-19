@@ -101,7 +101,7 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def valid_chunking(self) -> "Settings":
+    def valid_chunking(self) -> Settings:
         if self.chunk_size_words <= 0:
             raise ValueError("chunk_size_words must be positive")
         if self.chunk_overlap_words >= self.chunk_size_words:

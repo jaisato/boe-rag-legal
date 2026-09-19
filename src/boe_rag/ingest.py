@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterable
 
 from boe_rag.models import IngestionResult, LegalDocument
 from boe_rag.parsers.boe_consolidated import parse_consolidated_document
@@ -38,7 +38,7 @@ class IngestionService:
         if self._owns_boe_client:
             self.boe.close()
 
-    def __enter__(self) -> "IngestionService":
+    def __enter__(self) -> IngestionService:
         return self
 
     def __exit__(self, *_: object) -> None:

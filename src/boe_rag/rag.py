@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+
 from boe_rag.llm import ChatGenerator, build_generator
 from boe_rag.models import Citation, RAGAnswer, SearchFilters, SearchHit
 from boe_rag.reranker import HybridReranker

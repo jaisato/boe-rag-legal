@@ -81,7 +81,7 @@ class SearchFilters(BaseModel):
         return normalize_date(str(value))
 
     @model_validator(mode="after")
-    def valid_date_range(self) -> "SearchFilters":
+    def valid_date_range(self) -> SearchFilters:
         if self.published_from and self.published_to and self.published_from > self.published_to:
             raise ValueError("published_from cannot be after published_to")
         return self

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -147,7 +148,7 @@ class PgVectorStore(VectorStore):
                 Jsonb(chunk.model_dump(mode="json")),
                 np.asarray(vector, dtype=np.float32),
             )
-            for chunk, vector in zip(chunks, vectors)
+            for chunk, vector in zip(chunks, vectors, strict=False)
         ]
         with self._connection() as conn:
             for batch in batched(rows, self.settings.vector_batch_size):

@@ -29,7 +29,7 @@ class HashEmbedder(Embedder):
     def _embed(self, text: str) -> list[float]:
         normalized = normalized_key(text)
         tokens = TOKEN_RE.findall(normalized)
-        features = tokens + [f"{a}_{b}" for a, b in zip(tokens, tokens[1:])]
+        features = tokens + [f"{a}_{b}" for a, b in zip(tokens, tokens[1:], strict=False)]
         vector = [0.0] * self.dimension
         for feature in features:
             digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=16).digest()

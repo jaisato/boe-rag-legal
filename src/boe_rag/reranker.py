@@ -65,7 +65,7 @@ class HybridReranker:
         if cross_encoder is not None:
             pairs = [(query, hit.chunk.embedding_text) for hit in hits]
             scores = cross_encoder.predict(pairs, show_progress_bar=False)
-            for hit, raw in zip(hits, scores):
+            for hit, raw in zip(hits, scores, strict=False):
                 value = float(raw)
                 normalized = value if 0.0 <= value <= 1.0 else 1.0 / (1.0 + math.exp(-value))
                 hit.reranker_score = normalized

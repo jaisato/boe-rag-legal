@@ -4,11 +4,12 @@ import hmac
 import logging
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -56,7 +57,7 @@ class DayIngestRequest(BaseModel):
     max_items: int | None = Field(default=None, ge=1, le=5000)
 
     @model_validator(mode="after")
-    def valid_date(self) -> "DayIngestRequest":
+    def valid_date(self) -> DayIngestRequest:
         if not parse_iso_date(self.date):
             raise ValueError("date must use YYYY-MM-DD or YYYYMMDD")
         return self
@@ -70,7 +71,7 @@ class RangeIngestRequest(BaseModel):
     max_items_per_day: int | None = Field(default=None, ge=1, le=5000)
 
     @model_validator(mode="after")
-    def valid_range(self) -> "RangeIngestRequest":
+    def valid_range(self) -> RangeIngestRequest:
         start = parse_iso_date(self.from_date)
         end = parse_iso_date(self.to_date)
         if not start or not end:
@@ -90,7 +91,7 @@ class ConsolidatedIngestRequest(BaseModel):
     force: bool = False
 
     @model_validator(mode="after")
-    def source_is_present(self) -> "ConsolidatedIngestRequest":
+    def source_is_present(self) -> ConsolidatedIngestRequest:
         if not self.identifiers and not any((self.from_date, self.to_date, self.query)):
             raise ValueError("Provide identifiers or catalog filters")
         start = parse_iso_date(self.from_date) if self.from_date else None
@@ -198,10 +199,8 @@ def _safe_local_path(raw: str) -> Path:
 async def lifespan(_: FastAPI):
     yield
     jobs.close()
-    try:
+    with suppress(Exception):
         get_runtime().close()
-    except Exception:
-        pass
 
 
 app = FastAPI(

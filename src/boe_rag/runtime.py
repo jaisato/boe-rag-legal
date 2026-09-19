@@ -26,7 +26,7 @@ class Runtime:
     _schema_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @classmethod
-    def build(cls, settings: Settings) -> "Runtime":
+    def build(cls, settings: Settings) -> Runtime:
         settings.ensure_directories()
         return cls(
             settings=settings,

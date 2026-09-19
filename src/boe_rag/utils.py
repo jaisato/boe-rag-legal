@@ -5,9 +5,10 @@ import json
 import re
 import unicodedata
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 SPACE_RE = re.compile(r"[ \t\u00a0]+")
 BLANK_RE = re.compile(r"\n{3,}")

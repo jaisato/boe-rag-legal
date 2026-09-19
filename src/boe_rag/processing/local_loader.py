@@ -4,8 +4,8 @@ import hashlib
 import logging
 import mimetypes
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 import fitz
 from bs4 import BeautifulSoup
