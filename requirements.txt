@@ -1,0 +1,2 @@
+# Instalación del conjunto completo dentro de Docker; congela versiones para releases.
+-e .[all]

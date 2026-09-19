@@ -1,0 +1,25 @@
+# Corpus inicial recomendado. Un identificador BOE por línea.
+# Constitución y organización institucional
+BOE-A-1978-31229
+BOE-A-1979-23709
+BOE-A-1985-12666
+
+# Derecho civil, penal y procesal
+BOE-A-1889-4763
+BOE-A-1882-6036
+BOE-A-1995-25444
+BOE-A-1998-16718
+BOE-A-2000-323
+
+# Administración pública y contratación
+BOE-A-2015-10565
+BOE-A-2015-10566
+BOE-A-2015-11719
+BOE-A-2017-12902
+
+# Laboral, Seguridad Social, tributario, transparencia y protección de datos
+BOE-A-2015-11430
+BOE-A-2015-11724
+BOE-A-2003-23186
+BOE-A-2013-12887
+BOE-A-2018-16673

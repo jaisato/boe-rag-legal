@@ -1,0 +1,88 @@
+name: boe-rag-legal
+
+services:
+  api:
+    image: boe-rag-legal:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-}
+        APP_UID: ${HOST_UID:-1000}
+        APP_GID: ${HOST_GID:-1000}
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      CONFIG_DIR: /app/configs
+      MODEL_CACHE_DIR: /models
+      VECTOR_BACKEND: ${VECTOR_BACKEND:-qdrant}
+      QDRANT_URL: http://qdrant:6333
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-boe}:${POSTGRES_PASSWORD:-boe}@postgres:5432/${POSTGRES_DB:-boe_rag}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      LLM_BASE_URL: http://ollama:11434
+    volumes:
+      - ./data:/app/data
+      - ./configs:/app/configs:ro
+      - model_cache:/models
+      - hf_cache:/home/app/.cache/huggingface
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: [boe_net]
+
+  qdrant:
+    image: qdrant/qdrant:v1.18.2
+    profiles: [qdrant]
+    volumes:
+      - qdrant_data:/qdrant/storage
+      - qdrant_snapshots:/qdrant/snapshots
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    restart: unless-stopped
+    networks: [boe_net]
+
+  postgres:
+    image: pgvector/pgvector:0.8.3-pg18-trixie
+    profiles: [pgvector]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-boe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-boe}
+      POSTGRES_DB: ${POSTGRES_DB:-boe_rag}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-boe} -d ${POSTGRES_DB:-boe_rag}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [boe_net]
+
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.30.10}
+    profiles: [llm]
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    restart: unless-stopped
+    networks: [boe_net]
+
+networks:
+  boe_net:
+    driver: bridge
+
+volumes:
+  model_cache:
+  hf_cache:
+  qdrant_data:
+  qdrant_snapshots:
+  postgres_data:
+  ollama_data:

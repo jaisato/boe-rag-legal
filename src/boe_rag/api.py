@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import hmac
+import logging
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from pydantic import BaseModel, Field, model_validator
+
+from boe_rag import __version__
+from boe_rag.config import get_settings
+from boe_rag.ingest import IngestionService
+from boe_rag.logging import configure_logging
+from boe_rag.models import JobStatus, SearchFilters
+from boe_rag.rag import RAGService
+from boe_rag.runtime import get_runtime
+from boe_rag.utils import parse_iso_date
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+configure_logging(settings.log_level, json_logs=settings.app_env == "production")
+
+REQUESTS = Counter("boe_rag_http_requests_total", "HTTP requests", ["endpoint", "status"])
+QUERY_DURATION = Histogram("boe_rag_query_duration_seconds", "RAG query duration")
+INGESTION_JOBS = Counter("boe_rag_ingestion_jobs_total", "Ingestion jobs", ["kind", "status"])
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=4000)
+    top_k: int = Field(default=8, ge=1, le=50)
+    candidate_k: int | None = Field(default=None, ge=1, le=250)
+    filters: SearchFilters | None = None
+
+
+class QueryRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=4000)
+    top_k: int = Field(default=8, ge=1, le=30)
+    filters: SearchFilters | None = None
+
+
+class DayIngestRequest(BaseModel):
+    date: str
+    sections: list[str] = Field(default_factory=list)
+    force: bool = False
+    max_items: int | None = Field(default=None, ge=1, le=5000)
+
+    @model_validator(mode="after")
+    def valid_date(self) -> "DayIngestRequest":
+        if not parse_iso_date(self.date):
+            raise ValueError("date must use YYYY-MM-DD or YYYYMMDD")
+        return self
+
+
+class RangeIngestRequest(BaseModel):
+    from_date: str
+    to_date: str
+    sections: list[str] = Field(default_factory=list)
+    force: bool = False
+    max_items_per_day: int | None = Field(default=None, ge=1, le=5000)
+
+    @model_validator(mode="after")
+    def valid_range(self) -> "RangeIngestRequest":
+        start = parse_iso_date(self.from_date)
+        end = parse_iso_date(self.to_date)
+        if not start or not end:
+            raise ValueError("from_date and to_date must use YYYY-MM-DD or YYYYMMDD")
+        if start > end:
+            raise ValueError("from_date cannot be after to_date")
+        return self
+
+
+class ConsolidatedIngestRequest(BaseModel):
+    identifiers: list[str] = Field(default_factory=list)
+    from_date: str | None = None
+    to_date: str | None = None
+    query: str | None = None
+    limit: int = Field(default=100, ge=-1, le=10000)
+    as_of: str | None = None
+    force: bool = False
+
+    @model_validator(mode="after")
+    def source_is_present(self) -> "ConsolidatedIngestRequest":
+        if not self.identifiers and not any((self.from_date, self.to_date, self.query)):
+            raise ValueError("Provide identifiers or catalog filters")
+        start = parse_iso_date(self.from_date) if self.from_date else None
+        end = parse_iso_date(self.to_date) if self.to_date else None
+        if self.from_date and not start:
+            raise ValueError("from_date must use YYYY-MM-DD or YYYYMMDD")
+        if self.to_date and not end:
+            raise ValueError("to_date must use YYYY-MM-DD or YYYYMMDD")
+        if start and end and start > end:
+            raise ValueError("from_date cannot be after to_date")
+        if self.as_of and not parse_iso_date(self.as_of):
+            raise ValueError("as_of must use YYYY-MM-DD or YYYYMMDD")
+        return self
+
+
+class LocalIngestRequest(BaseModel):
+    path: str = "/app/data/inbox"
+    recursive: bool = True
+    force: bool = False
+
+
+class JobManager:
+    def __init__(self, workers: int) -> None:
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="boe-ingest")
+        self.jobs: dict[str, JobStatus] = {}
+        self.lock = threading.RLock()
+
+    def submit(self, kind: str, task: Callable[[], Any]) -> JobStatus:
+        job = JobStatus(id=str(uuid.uuid4()), kind=kind)
+        with self.lock:
+            self.jobs[job.id] = job
+
+        def runner() -> None:
+            with self.lock:
+                job.status = "running"
+                job.started_at = datetime.now(UTC).isoformat()
+            try:
+                raw = task()
+                rows = raw if isinstance(raw, list) else [raw]
+                serialized = [
+                    item.model_dump(mode="json") if hasattr(item, "model_dump") else item
+                    for item in rows
+                ]
+                failed = sum(1 for item in serialized if isinstance(item, dict) and item.get("status") == "failed")
+                with self.lock:
+                    job.status = "completed" if failed == 0 else "failed"
+                    job.total = len(serialized)
+                    job.completed = len(serialized) - failed
+                    job.failed = failed
+                    job.result = {"items": serialized}
+                INGESTION_JOBS.labels(kind=kind, status=job.status).inc()
+            except Exception as exc:
+                with self.lock:
+                    job.status = "failed"
+                    job.error = str(exc)
+                INGESTION_JOBS.labels(kind=kind, status="failed").inc()
+            finally:
+                with self.lock:
+                    job.finished_at = datetime.now(UTC).isoformat()
+
+        self.executor.submit(runner)
+        return job
+
+    def get(self, job_id: str) -> JobStatus | None:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def close(self) -> None:
+        self.executor.shutdown(wait=False, cancel_futures=False)
+
+
+jobs = JobManager(settings.max_ingestion_workers)
+
+
+def _valid_key(provided: str, expected: str) -> bool:
+    return bool(expected) and hmac.compare_digest(provided.encode(), expected.encode())
+
+
+def require_api_key(x_api_key: str = Header(default="")) -> None:
+    if settings.api_key and not _valid_key(x_api_key, settings.api_key):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
+
+
+def require_admin_key(x_api_key: str = Header(default="")) -> None:
+    expected = settings.admin_api_key or settings.api_key
+    if expected and not _valid_key(x_api_key, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin API key")
+
+
+def _safe_local_path(raw: str) -> Path:
+    base = settings.data_dir.resolve()
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    resolved = candidate.resolve()
+    if resolved != base and base not in resolved.parents:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Local ingestion path must be inside DATA_DIR",
+        )
+    return resolved
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    jobs.close()
+    try:
+        get_runtime().close()
+    except Exception:
+        pass
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=__version__,
+    description=(
+        "Ingesta, recuperación y RAG jurídico sobre datos del BOE y documentos locales. "
+        "Los textos consolidados tienen carácter informativo."
+    ),
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-API-Key"],
+)
+
+static_dir = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_, exc: Exception) -> JSONResponse:
+    REQUESTS.labels(endpoint="unhandled", status="500").inc()
+    logger.exception("Unhandled API error", exc_info=exc)
+    detail = str(exc) if settings.app_env != "production" else "Internal server error"
+    return JSONResponse(status_code=500, content={"detail": detail})
+
+
+@app.get("/", include_in_schema=False)
+def root() -> FileResponse:
+    return FileResponse(static_dir / "index.html")
+
+
+@app.get("/health/live")
+def live() -> dict[str, Any]:
+    return {"status": "ok", "version": __version__, "time": datetime.now(UTC).isoformat()}
+
+
+@app.get("/health/ready")
+async def ready() -> dict[str, Any]:
+    try:
+        health = await run_in_threadpool(get_runtime().health)
+        vector_ok = bool(health.get("vector_store", {}).get("ok"))  # type: ignore[union-attr]
+        if not vector_ok:
+            raise HTTPException(status_code=503, detail=health)
+        return {"status": "ready", **health}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    if not settings.enable_metrics:
+        raise HTTPException(status_code=404)
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/api/v1/stats", dependencies=[Depends(require_api_key)])
+async def stats() -> dict[str, Any]:
+    runtime = get_runtime()
+    health = await run_in_threadpool(runtime.health)
+    return {
+        "attribution": "Basado en datos de la Agencia Estatal Boletín Oficial del Estado",
+        "legal_notice": "Los textos consolidados tienen carácter meramente informativo.",
+        "runtime": health,
+        "ingestion": runtime.state.stats(),
+    }
+
+
+@app.post("/api/v1/search", dependencies=[Depends(require_api_key)])
+async def search(request: SearchRequest) -> dict[str, Any]:
+    service = RAGService(get_runtime())
+    hits = await run_in_threadpool(
+        service.search,
+        request.query,
+        top_k=request.top_k,
+        candidate_k=request.candidate_k,
+        filters=request.filters,
+    )
+    REQUESTS.labels(endpoint="search", status="200").inc()
+    return {
+        "query": request.query,
+        "hits": [hit.model_dump(mode="json") for hit in hits],
+        "attribution": "Basado en datos de la Agencia Estatal Boletín Oficial del Estado",
+    }
+
+
+@app.post("/api/v1/query", dependencies=[Depends(require_api_key)])
+async def query(request: QueryRequest) -> dict[str, Any]:
+    service = RAGService(get_runtime())
+    with QUERY_DURATION.time():
+        answer = await run_in_threadpool(
+            service.answer,
+            request.query,
+            top_k=request.top_k,
+            filters=request.filters,
+        )
+    REQUESTS.labels(endpoint="query", status="200").inc()
+    payload = answer.model_dump(mode="json")
+    payload["attribution"] = "Basado en datos de la Agencia Estatal Boletín Oficial del Estado"
+    return payload
+
+
+@app.post("/api/v1/ingest/day", dependencies=[Depends(require_admin_key)], status_code=202)
+def ingest_day(request: DayIngestRequest) -> JobStatus:
+    def task() -> Any:
+        with IngestionService(get_runtime()) as service:
+            return service.ingest_day(
+                request.date,
+                sections=request.sections,
+                force=request.force,
+                max_items=request.max_items,
+            )
+
+    return jobs.submit("day", task)
+
+
+@app.post("/api/v1/ingest/range", dependencies=[Depends(require_admin_key)], status_code=202)
+def ingest_range(request: RangeIngestRequest) -> JobStatus:
+    def task() -> Any:
+        with IngestionService(get_runtime()) as service:
+            return service.ingest_range(
+                request.from_date,
+                request.to_date,
+                sections=request.sections,
+                force=request.force,
+                max_items_per_day=request.max_items_per_day,
+            )
+
+    return jobs.submit("range", task)
+
+
+@app.post(
+    "/api/v1/ingest/consolidated",
+    dependencies=[Depends(require_admin_key)],
+    status_code=202,
+)
+def ingest_consolidated(request: ConsolidatedIngestRequest) -> JobStatus:
+    as_of = parse_iso_date(request.as_of) if request.as_of else None
+
+    def task() -> Any:
+        with IngestionService(get_runtime()) as service:
+            if request.identifiers:
+                return service.ingest_ids(request.identifiers, as_of=as_of, force=request.force)
+            return service.ingest_consolidated_catalog(
+                from_date=request.from_date,
+                to_date=request.to_date,
+                query=request.query,
+                limit=request.limit,
+                as_of=as_of,
+                force=request.force,
+            )
+
+    return jobs.submit("consolidated", task)
+
+
+@app.post("/api/v1/ingest/local", dependencies=[Depends(require_admin_key)], status_code=202)
+def ingest_local(request: LocalIngestRequest) -> JobStatus:
+    path = _safe_local_path(request.path)
+
+    def task() -> Any:
+        with IngestionService(get_runtime()) as service:
+            return service.ingest_local(path, recursive=request.recursive, force=request.force)
+
+    return jobs.submit("local", task)
+
+
+@app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(require_api_key)])
+def job_status(job_id: str) -> JobStatus:
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job

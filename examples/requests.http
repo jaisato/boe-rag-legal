@@ -1,0 +1,26 @@
+@base = http://127.0.0.1:8000
+@key = change-me
+
+### Liveness
+GET {{base}}/health/live
+
+### Search
+POST {{base}}/api/v1/search
+Content-Type: application/json
+X-API-Key: {{key}}
+
+{
+  "query": "recurso de alzada",
+  "top_k": 8,
+  "filters": {"document_ids": ["BOE-A-2015-10565"]}
+}
+
+### RAG
+POST {{base}}/api/v1/query
+Content-Type: application/json
+X-API-Key: {{key}}
+
+{
+  "query": "¿Cuál es el plazo para resolver un recurso de alzada?",
+  "top_k": 8
+}

@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Runtime / secrets (only .env.example is versioned)
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+*.log
+.coverage
+htmlcov/
+
+# Project data (keep directory placeholders)
+data/raw/*
+data/processed/*
+data/inbox/*
+data/datasets/*
+data/models/*
+data/state/*
+data/evaluation/*
+!data/**/.gitkeep
+
+# Local backups, outputs and heavy artifacts
+backups/
+outputs/
+storage/
+wandb/
+*.safetensors
+*.bin
+*.pt
+chroma_db/
+qdrant_storage/
+.qdrant/
+.langfuse-db/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<documento>
+  <metadatos>
+    <identificador>BOE-A-2026-12345</identificador>
+    <titulo>Ley de ejemplo para las pruebas</titulo>
+    <fecha_publicacion>20260620</fecha_publicacion>
+  </metadatos>
+  <texto>
+    <h3>Artículo 1. Objeto.</h3>
+    <p>Esta ley tiene por objeto regular un sistema de prueba documental.</p>
+    <p>Su aplicación respetará los principios de legalidad y seguridad jurídica.</p>
+    <h3>Artículo 2. Ámbito.</h3>
+    <p>La ley será aplicable a las administraciones incluidas en su ámbito.</p>
+  </texto>
+</documento>

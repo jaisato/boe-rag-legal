@@ -1,0 +1,61 @@
+from pathlib import Path
+
+from boe_rag.config import Settings
+from boe_rag.dataset import DatasetBuilder, validate_dataset
+from boe_rag.ingest import IngestionService
+from boe_rag.models import LegalDocument, LegalSection
+from boe_rag.runtime import Runtime
+
+
+def runtime_for(tmp_path: Path) -> Runtime:
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        config_dir=Path(__file__).parents[1] / "configs",
+        model_cache_dir=tmp_path / "models",
+        vector_backend="memory",
+        embedding_provider="hash",
+        embedding_dimension=128,
+        chunk_size_words=80,
+        chunk_overlap_words=10,
+        min_chunk_words=5,
+        ocr_backend="off",
+    )
+    return Runtime.build(settings)
+
+
+def document(identifier: str, topic: str) -> LegalDocument:
+    return LegalDocument(
+        id=identifier,
+        source="boe_consolidated",
+        title=f"Ley de {topic}",
+        consolidated_informative=True,
+        source_url=f"https://www.boe.es/buscar/act.php?id={identifier}",
+        sections=[
+            LegalSection(
+                id=f"{identifier}-a1",
+                title="Artículo 1. Objeto.",
+                article_number="1",
+                text=f"La presente norma regula {topic} y establece garantías documentales suficientes.",
+            )
+        ],
+    )
+
+
+def test_ingestion_is_idempotent_and_builds_valid_dataset(tmp_path: Path) -> None:
+    runtime = runtime_for(tmp_path)
+    service = IngestionService(runtime)
+    first = service.index_document(document("BOE-A-TEST-10", "transparencia"))
+    second = service.index_document(document("BOE-A-TEST-10", "transparencia"))
+    assert first.status == "indexed"
+    assert second.status == "skipped"
+    for index, topic in enumerate(("contratación", "privacidad", "procedimiento", "tributación"), start=11):
+        assert service.index_document(document(f"BOE-A-TEST-{index}", topic)).status == "indexed"
+
+    output = tmp_path / "dataset"
+    result = DatasetBuilder(runtime.repository).build(output)
+    validation = validate_dataset(output)
+    assert result.documents == 5
+    assert result.examples >= 5
+    assert validation["ok"] is True
+    assert (output / "corpus.jsonl").exists()
+    assert (output / "rag_sft_train.jsonl").exists()

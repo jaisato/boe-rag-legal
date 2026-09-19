@@ -1,0 +1,11 @@
+# Copiar a C:\Users\<usuario>\.wslconfig y ejecutar `wsl --shutdown`.
+# Ajusta los valores al hardware disponible. No reserves toda la RAM para WSL.
+[wsl2]
+memory=16GB
+processors=8
+swap=8GB
+localhostForwarding=true
+
+[experimental]
+autoMemoryReclaim=gradual
+sparseVhd=true

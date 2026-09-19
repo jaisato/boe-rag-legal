@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <fecha>20260620</fecha>
+  <data>
+    <sumario>
+      <diario numero="149">
+        <seccion nombre="I. Disposiciones generales">
+          <departamento nombre="Ministerio de Justicia">
+            <epigrafe nombre="Derecho civil">
+              <item>
+                <identificador>BOE-A-2026-12345</identificador>
+                <titulo>Ley de ejemplo para las pruebas</titulo>
+                <url_pdf>/boe/dias/2026/06/20/pdfs/BOE-A-2026-12345.pdf</url_pdf>
+                <url_html>/diario_boe/txt.php?id=BOE-A-2026-12345</url_html>
+                <url_xml>/diario_boe/xml.php?id=BOE-A-2026-12345</url_xml>
+              </item>
+            </epigrafe>
+          </departamento>
+        </seccion>
+      </diario>
+    </sumario>
+  </data>
+</response>

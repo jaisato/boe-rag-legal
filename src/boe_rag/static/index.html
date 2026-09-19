@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BOE RAG Legal</title>
+  <style>
+    :root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; }
+    body { max-width: 980px; margin: 0 auto; padding: 2rem 1rem 4rem; line-height: 1.5; }
+    h1 { margin-bottom: .2rem; }
+    .notice { border-left: 4px solid currentColor; padding: .8rem 1rem; opacity: .85; }
+    textarea, input { box-sizing: border-box; width: 100%; padding: .8rem; font: inherit; }
+    textarea { min-height: 110px; resize: vertical; }
+    button { margin-top: .7rem; padding: .7rem 1.2rem; font: inherit; cursor: pointer; }
+    article { margin-top: 1.5rem; padding: 1rem; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: .5rem; }
+    .source { margin: .8rem 0; padding: .7rem; background: color-mix(in srgb, currentColor 6%, transparent); }
+    .muted { opacity: .7; font-size: .92rem; }
+    pre { white-space: pre-wrap; font-family: inherit; }
+  </style>
+</head>
+<body>
+  <h1>BOE RAG Legal</h1>
+  <p class="muted">Consulta documental local con fuentes trazables.</p>
+  <p class="notice"><strong>Aviso:</strong> los textos consolidados tienen carácter informativo. Esta herramienta no sustituye la consulta del texto oficial ni el asesoramiento jurídico.</p>
+  <label for="apiKey">API key (sólo si está configurada)</label>
+  <input id="apiKey" type="password" autocomplete="off">
+  <label for="question"><strong>Pregunta</strong></label>
+  <textarea id="question" placeholder="¿Qué establece el artículo 14 de la Constitución?"></textarea>
+  <button id="ask">Consultar</button>
+  <article id="result" hidden>
+    <h2>Respuesta</h2>
+    <pre id="answer"></pre>
+    <h3>Fuentes</h3>
+    <div id="sources"></div>
+  </article>
+  <script>
+    const ask = document.getElementById('ask');
+    ask.addEventListener('click', async () => {
+      const result = document.getElementById('result');
+      const answer = document.getElementById('answer');
+      const sources = document.getElementById('sources');
+      answer.textContent = 'Consultando…'; sources.innerHTML = ''; result.hidden = false;
+      const headers = {'Content-Type': 'application/json'};
+      const key = document.getElementById('apiKey').value.trim();
+      if (key) headers['X-API-Key'] = key;
+      try {
+        const response = await fetch('/api/v1/query', {
+          method: 'POST', headers,
+          body: JSON.stringify({query: document.getElementById('question').value, top_k: 8})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.statusText);
+        answer.textContent = data.answer + '\n\n' + data.warning;
+        for (const source of data.citations || []) {
+          const item = document.createElement('div'); item.className = 'source';
+          const heading = document.createElement('strong');
+          heading.textContent = `[${source.number}] ${source.title}`;
+          item.appendChild(heading);
+          item.appendChild(document.createElement('br'));
+          item.appendChild(document.createTextNode(source.section_title || ''));
+          item.appendChild(document.createElement('br'));
+
+          let linked = false;
+          if (source.source_url) {
+            try {
+              const url = new URL(source.source_url, window.location.origin);
+              if (url.protocol === 'https:' || url.protocol === 'http:') {
+                const anchor = document.createElement('a');
+                anchor.href = url.href; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
+                anchor.textContent = 'Abrir fuente'; item.appendChild(anchor); linked = true;
+              }
+            } catch (_) { /* show identifier below */ }
+          }
+          if (!linked) item.appendChild(document.createTextNode(source.document_id || 'Fuente local'));
+          item.appendChild(document.createElement('br'));
+          const score = document.createElement('span'); score.className = 'muted';
+          score.textContent = `score ${source.score}`; item.appendChild(score);
+          sources.appendChild(item);
+        }
+      } catch (error) { answer.textContent = 'Error: ' + error.message; }
+    });
+  </script>
+</body>
+</html>

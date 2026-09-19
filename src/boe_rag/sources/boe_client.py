@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import json
+import logging
+import random
+import threading
+import time
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from boe_rag.config import Settings
+from boe_rag.utils import date_to_boe, parse_iso_date, sha256_text
+
+logger = logging.getLogger(__name__)
+
+
+class BoeClient:
+    """Conservative client for the public BOE open-data endpoints."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.base_url = settings.boe_base_url.rstrip("/")
+        self._last_request = 0.0
+        self._rate_lock = threading.Lock()
+        self._client = httpx.Client(
+            timeout=settings.boe_request_timeout,
+            verify=settings.boe_verify_tls,
+            follow_redirects=True,
+            headers={
+                "User-Agent": settings.boe_user_agent,
+                "Accept-Language": "es",
+            },
+        )
+        settings.raw_dir.mkdir(parents=True, exist_ok=True)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "BoeClient":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _validate_url(self, url: str) -> str:
+        absolute = urljoin(f"{self.base_url}/", url)
+        expected = urlparse(self.base_url)
+        parsed = urlparse(absolute)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
+        if parsed.hostname != expected.hostname:
+            raise ValueError(f"Refusing to fetch non-BOE host: {parsed.hostname}")
+        return absolute
+
+    def _throttle(self) -> None:
+        with self._rate_lock:
+            interval = self.settings.boe_request_interval_seconds
+            elapsed = time.monotonic() - self._last_request
+            if elapsed < interval:
+                time.sleep(interval - elapsed)
+            self._last_request = time.monotonic()
+
+    def _cache_path(self, namespace: str, key: str, suffix: str) -> Path:
+        safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in key)
+        if len(safe) > 150:
+            safe = f"{safe[:80]}-{sha256_text(key)[:16]}"
+        path = self.settings.raw_dir / namespace / f"{safe}{suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @staticmethod
+    def _cache_is_fresh(path: Path, ttl_seconds: float | None) -> bool:
+        if not path.exists():
+            return False
+        if ttl_seconds is None or ttl_seconds < 0:
+            return True
+        age = max(0.0, time.time() - path.stat().st_mtime)
+        return age <= ttl_seconds
+
+    def _request(
+        self,
+        url: str,
+        *,
+        accept: str,
+        cache_path: Path | None = None,
+        cache_ttl_seconds: float | None = None,
+        force: bool = False,
+        params: dict[str, Any] | None = None,
+    ) -> bytes:
+        if (
+            cache_path
+            and not force
+            and self._cache_is_fresh(cache_path, cache_ttl_seconds)
+        ):
+            return cache_path.read_bytes()
+
+        absolute = self._validate_url(url)
+        last_error: Exception | None = None
+        for attempt in range(1, self.settings.boe_max_retries + 1):
+            try:
+                self._throttle()
+                response = self._client.get(absolute, params=params, headers={"Accept": accept})
+                response.raise_for_status()
+                content = response.content
+                if cache_path:
+                    temp = cache_path.with_suffix(cache_path.suffix + ".tmp")
+                    temp.write_bytes(content)
+                    temp.replace(cache_path)
+                return content
+            except (httpx.HTTPError, OSError) as exc:
+                last_error = exc
+                if attempt >= self.settings.boe_max_retries:
+                    break
+                delay = min(8.0, (2 ** (attempt - 1)) + random.random())
+                logger.warning(
+                    "BOE request failed (%s/%s), retrying in %.1fs: %s",
+                    attempt,
+                    self.settings.boe_max_retries,
+                    delay,
+                    exc,
+                )
+                time.sleep(delay)
+        raise RuntimeError(f"BOE request failed for {absolute}: {last_error}") from last_error
+
+    @staticmethod
+    def _catalog_query(value: str) -> str:
+        """Return the JSON query envelope required by the BOE consolidated API."""
+        raw = value.strip()
+        if not raw:
+            raise ValueError("Catalog query cannot be empty")
+        if raw.startswith("{"):
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Invalid JSON in consolidated catalog query") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Consolidated catalog query JSON must be an object")
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        advanced = any(
+            token in raw
+            for token in (
+                "ambito@codigo:",
+                "departamento@codigo:",
+                "rango@codigo:",
+                "fecha_disposicion:",
+                "numero_oficial:",
+                "titulo:",
+                "fecha_publicacion:",
+                "diario_numero:",
+                "vigencia_agotada:",
+                "estado_consolidacion@codigo:",
+                "materia@codigo:",
+                "texto:",
+            )
+        )
+        if advanced:
+            expression = raw
+        else:
+            escaped = raw.replace("\\", "\\\\").replace('"', '\\"')
+            expression = f'texto:"{escaped}"'
+        payload = {
+            "query": {"query_string": {"query": expression}, "range": {}},
+            "sort": [],
+        }
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+    def get_sumario_xml(self, value: str, *, force: bool = False) -> bytes:
+        day = date_to_boe(value)
+        cache = self._cache_path("sumarios", day, ".xml")
+        parsed_day = parse_iso_date(day)
+        cache_ttl = (
+            -1.0
+            if parsed_day is not None and parsed_day < date.today()
+            else self.settings.boe_sumario_cache_ttl_seconds
+        )
+        return self._request(
+            f"/datosabiertos/api/boe/sumario/{day}",
+            accept="application/xml",
+            cache_path=cache,
+            cache_ttl_seconds=cache_ttl,
+            force=force,
+        )
+
+    def list_consolidated(
+        self,
+        *,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        query: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"offset": offset, "limit": limit}
+        if from_date:
+            params["from"] = date_to_boe(from_date)
+        if to_date:
+            params["to"] = date_to_boe(to_date)
+        if query:
+            params["query"] = self._catalog_query(query)
+        cache_key = json.dumps(params, sort_keys=True, ensure_ascii=False)
+        cache = self._cache_path("consolidated_catalog", cache_key, ".json")
+        content = self._request(
+            "/datosabiertos/api/legislacion-consolidada",
+            accept="application/json",
+            cache_path=cache,
+            cache_ttl_seconds=self.settings.boe_catalog_cache_ttl_seconds,
+            force=force,
+            params=params,
+        )
+        payload = json.loads(content.decode("utf-8-sig"))
+        if not isinstance(payload, dict):
+            raise ValueError("Unexpected BOE catalog response")
+        return payload
+
+    def get_consolidated_xml(self, document_id: str, *, force: bool = False) -> bytes:
+        if not document_id.startswith("BOE-"):
+            raise ValueError(f"Invalid BOE identifier: {document_id}")
+        cache = self._cache_path("consolidated", document_id, ".xml")
+        return self._request(
+            f"/datosabiertos/api/legislacion-consolidada/id/{document_id}",
+            accept="application/xml",
+            cache_path=cache,
+            cache_ttl_seconds=self.settings.boe_consolidated_cache_ttl_seconds,
+            force=force,
+        )
+
+    def get_original_xml(
+        self, source_url: str, document_id: str, *, force: bool = False
+    ) -> bytes:
+        cache = self._cache_path("original", document_id, ".xml")
+        return self._request(
+            source_url,
+            accept="application/xml,text/xml",
+            cache_path=cache,
+            force=force,
+        )

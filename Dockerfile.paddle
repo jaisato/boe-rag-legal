@@ -1,0 +1,12 @@
+# Optional image adding reproducible PaddleOCR CPU support.
+ARG BASE_IMAGE=boe-rag-legal:local
+FROM ${BASE_IMAGE}
+ARG PADDLEPADDLE_VERSION=3.3.1
+ARG PADDLEOCR_VERSION=3.7.0
+USER root
+RUN python -m pip install \
+      "paddlepaddle==${PADDLEPADDLE_VERSION}" \
+      "paddleocr==${PADDLEOCR_VERSION}" \
+    && chown -R app:app /home/app/.cache /models
+USER app
+ENV OCR_BACKEND=paddle

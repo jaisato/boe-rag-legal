@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import mimetypes
+import tempfile
+from pathlib import Path
+from typing import Iterable
+
+import fitz
+from bs4 import BeautifulSoup
+from docx import Document as DocxDocument
+
+from boe_rag.config import Settings
+from boe_rag.models import LegalDocument, LegalSection
+from boe_rag.processing.ocr import OCRBackend, build_ocr_backend
+from boe_rag.utils import clean_text, extract_article_number, stable_uuid
+
+logger = logging.getLogger(__name__)
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
+TEXT_EXTENSIONS = {".txt", ".md", ".rst", ".csv"}
+HTML_EXTENSIONS = {".html", ".htm"}
+XML_EXTENSIONS = {".xml"}
+DOCX_EXTENSIONS = {".docx"}
+PDF_EXTENSIONS = {".pdf"}
+SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | TEXT_EXTENSIONS | HTML_EXTENSIONS | XML_EXTENSIONS | DOCX_EXTENSIONS | PDF_EXTENSIONS
+
+
+class LocalDocumentLoader:
+    def __init__(self, settings: Settings, ocr: OCRBackend | None = None) -> None:
+        self.settings = settings
+        self.ocr = ocr or build_ocr_backend(settings)
+
+    def discover(self, path: Path, recursive: bool = True) -> list[Path]:
+        path = path.expanduser().resolve()
+        if path.is_file():
+            if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                raise ValueError(f"Unsupported file type: {path.suffix}")
+            return [path]
+        if not path.is_dir():
+            raise FileNotFoundError(path)
+        iterator: Iterable[Path] = path.rglob("*") if recursive else path.glob("*")
+        return sorted(
+            item.resolve()
+            for item in iterator
+            if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS
+        )
+
+    @staticmethod
+    def _document_id(path: Path) -> str:
+        digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:20]
+        return f"LOCAL-{digest}"
+
+    def load(self, path: Path) -> LegalDocument:
+        path = path.expanduser().resolve()
+        suffix = path.suffix.lower()
+        document_id = self._document_id(path)
+        if suffix in PDF_EXTENSIONS:
+            sections, ocr_used = self._load_pdf(path, document_id)
+        elif suffix in DOCX_EXTENSIONS:
+            sections = self._load_docx(path, document_id)
+            ocr_used = False
+        elif suffix in HTML_EXTENSIONS or suffix in XML_EXTENSIONS:
+            sections = self._load_markup(path, document_id)
+            ocr_used = False
+        elif suffix in IMAGE_EXTENSIONS:
+            text = self.ocr.recognize(path)
+            sections = [self._section(document_id, 0, "Imagen OCR", text)] if text else []
+            ocr_used = bool(text)
+        elif suffix in TEXT_EXTENSIONS:
+            sections = self._load_text(path, document_id)
+            ocr_used = False
+        else:
+            raise ValueError(f"Unsupported file type: {suffix}")
+        if not sections:
+            raise ValueError(f"No text could be extracted from {path}")
+        return LegalDocument(
+            id=document_id,
+            source="local",
+            title=path.stem,
+            sections=sections,
+            source_url=None,
+            official=False,
+            metadata={
+                "filename": path.name,
+                "mime_type": mimetypes.guess_type(path.name)[0],
+                "ocr_used": ocr_used,
+            },
+        )
+
+    def _section(self, doc_id: str, order: int, title: str, text: str) -> LegalSection:
+        text = clean_text(text)
+        return LegalSection(
+            id=stable_uuid(doc_id, f"local-section:{order}:{title}"),
+            title=title,
+            text=text,
+            order=order,
+            article_number=extract_article_number(title, text),
+        )
+
+    def _load_pdf(self, path: Path, doc_id: str) -> tuple[list[LegalSection], bool]:
+        sections: list[LegalSection] = []
+        ocr_used = False
+        with fitz.open(path) as pdf:
+            for page_number, page in enumerate(pdf, start=1):
+                text = clean_text(page.get_text("text", sort=True))
+                if (
+                    len(text) < self.settings.ocr_min_text_chars_per_page
+                    and self.settings.ocr_backend != "off"
+                ):
+                    zoom = max(1.0, self.settings.ocr_dpi / 72.0)
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
+                        image_path = Path(handle.name)
+                    try:
+                        pixmap.save(str(image_path))
+                        recognized = self.ocr.recognize(image_path)
+                        if len(recognized) > len(text):
+                            text = recognized
+                            ocr_used = True
+                    finally:
+                        image_path.unlink(missing_ok=True)
+                if text:
+                    sections.append(self._section(doc_id, len(sections), f"Página {page_number}", text))
+        return sections, ocr_used
+
+    def _load_docx(self, path: Path, doc_id: str) -> list[LegalSection]:
+        document = DocxDocument(path)
+        sections: list[LegalSection] = []
+        current_title = "Documento"
+        parts: list[str] = []
+
+        def flush() -> None:
+            nonlocal parts
+            text = clean_text("\n\n".join(parts))
+            if text:
+                sections.append(self._section(doc_id, len(sections), current_title, text))
+            parts = []
+
+        for paragraph in document.paragraphs:
+            text = clean_text(paragraph.text)
+            if not text:
+                continue
+            style = (paragraph.style.name or "").lower() if paragraph.style else ""
+            if style.startswith("heading") or style.startswith("título"):
+                flush()
+                current_title = text
+            else:
+                parts.append(text)
+        for table in document.tables:
+            rows = [" | ".join(clean_text(cell.text) for cell in row.cells) for row in table.rows]
+            parts.append("\n".join(rows))
+        flush()
+        return sections
+
+    def _load_markup(self, path: Path, doc_id: str) -> list[LegalSection]:
+        content = path.read_text(encoding="utf-8", errors="replace")
+        parser = "xml" if path.suffix.lower() == ".xml" else "html.parser"
+        soup = BeautifulSoup(content, parser)
+        sections: list[LegalSection] = []
+        current_title = path.stem
+        parts: list[str] = []
+
+        def flush() -> None:
+            nonlocal parts
+            text = clean_text("\n\n".join(parts))
+            if text:
+                sections.append(self._section(doc_id, len(sections), current_title, text))
+            parts = []
+
+        for node in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "table"]):
+            text = clean_text(node.get_text(" ", strip=True))
+            if not text:
+                continue
+            if node.name and node.name.startswith("h"):
+                flush()
+                current_title = text
+            elif node.find_parent(["p", "li", "blockquote", "table"]):
+                continue
+            else:
+                parts.append(text)
+        flush()
+        if not sections:
+            text = clean_text(soup.get_text("\n", strip=True))
+            if text:
+                sections.append(self._section(doc_id, 0, path.stem, text))
+        return sections
+
+    def _load_text(self, path: Path, doc_id: str) -> list[LegalSection]:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        clean = clean_text(text)
+        return [self._section(doc_id, 0, path.stem, clean)] if clean else []

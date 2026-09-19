@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <data>
+    <metadatos>
+      <identificador>BOE-A-2000-1</identificador>
+      <titulo>Ley consolidada de ejemplo</titulo>
+      <fecha_publicacion>20000101</fecha_publicacion>
+      <fecha_vigencia>20000102</fecha_vigencia>
+      <fecha_actualizacion>20260619T123456Z</fecha_actualizacion>
+      <estado_consolidacion>Finalizado</estado_consolidacion>
+      <url_eli>https://www.boe.es/eli/es/l/2000/01/01/1</url_eli>
+      <url_html_consolidada>https://www.boe.es/buscar/act.php?id=BOE-A-2000-1</url_html_consolidada>
+      <materias><materia>Administración pública</materia></materias>
+    </metadatos>
+    <texto>
+      <bloque id="a1" tipo="precepto" titulo="Artículo 1. Objeto.">
+        <version fecha_publicacion="20000101" fecha_vigencia="20000102" id_norma="v1">
+          <p>La versión inicial regula el objeto histórico de la norma.</p>
+        </version>
+        <version fecha_publicacion="20250101" fecha_vigencia="20250201" id_norma="v2">
+          <p>La versión vigente regula el objeto actualizado de la norma.</p>
+          <p>También exige trazabilidad de las fuentes jurídicas.</p>
+        </version>
+        <version fecha_publicacion="20990101" fecha_vigencia="20990201" id_norma="v3">
+          <p>La versión futura todavía no debe recuperarse.</p>
+        </version>
+      </bloque>
+      <bloque id="expired" tipo="precepto" titulo="Artículo derogado." fecha_caducidad="20240101">
+        <version fecha_publicacion="20000101" fecha_vigencia="20000102" id_norma="v1">
+          <p>Este bloque sólo debe existir en consultas históricas.</p>
+        </version>
+      </bloque>
+      <bloque id="df1" tipo="parte_final" titulo="Disposición final primera. Entrada en vigor.">
+        <version fecha_publicacion="20000101" fecha_vigencia="20000102" id_norma="v1">
+          <p>La norma entra en vigor al día siguiente de su publicación.</p>
+        </version>
+      </bloque>
+    </texto>
+  </data>
+</response>
