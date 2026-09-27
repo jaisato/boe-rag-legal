@@ -104,19 +104,21 @@ class LocalDocumentLoader:
         if not _is_within(path, root):
             raise ValueError("Path resolves outside the allowed root")
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as handle:
-            fd_link = Path(f"/proc/self/fd/{fd}")
-            if fd_link.is_symlink() and not _is_within(Path(os.readlink(fd_link)), root):
-                raise ValueError("Path resolves outside the allowed root")
-            with tempfile.NamedTemporaryFile(suffix=path.suffix, delete=False) as snapshot:
-                snapshot_path = Path(snapshot.name)
-                try:
+        snapshot_path: Path | None = None
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                fd_link = Path(f"/proc/self/fd/{fd}")
+                if fd_link.is_symlink() and not _is_within(Path(os.readlink(fd_link)), root):
+                    raise ValueError("Path resolves outside the allowed root")
+                with tempfile.NamedTemporaryFile(suffix=path.suffix, delete=False) as snapshot:
+                    snapshot_path = Path(snapshot.name)
                     shutil.copyfileobj(handle, snapshot)
-                except BaseException:
-                    # delete=False: a failed copy must not leave a partial snapshot.
-                    snapshot.close()
-                    snapshot_path.unlink(missing_ok=True)
-                    raise
+        except BaseException:
+            # delete=False: a failure while copying, flushing or closing (e.g. a
+            # full disk) must not leave a partial snapshot behind.
+            if snapshot_path is not None:
+                snapshot_path.unlink(missing_ok=True)
+            raise
         try:
             yield snapshot_path
         finally:

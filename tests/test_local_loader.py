@@ -131,3 +131,36 @@ def test_failed_snapshot_copy_leaves_no_temp_file(
     with pytest.raises(OSError, match="disk full"):
         loader.load(inbox / "ok.txt", allowed_root=root)
     assert list(snapshots.iterdir()) == []
+
+
+def test_failed_snapshot_close_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    root, inbox, _ = _confined_inbox(tmp_path)
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    real = tempfile.NamedTemporaryFile
+
+    class FailingClose:
+        """Delegates to a real temp file but fails on exit (deferred flush/close)."""
+
+        def __init__(self, *args, **kwargs):
+            self._file = real(*args, dir=snapshots, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+        def __enter__(self):
+            return self._file
+
+        def __exit__(self, *exc):
+            self._file.close()
+            raise OSError("no space left on device")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", FailingClose)
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    with pytest.raises(OSError, match="no space left"):
+        loader.load(inbox / "ok.txt", allowed_root=root)
+    assert list(snapshots.iterdir()) == []
