@@ -54,10 +54,21 @@ class LocalDocumentLoader:
         if not path.is_dir():
             raise FileNotFoundError(path)
         iterator: Iterable[Path] = path.rglob("*") if recursive else path.glob("*")
+
+        def safe_resolve(item: Path) -> Path | None:
+            # Cyclic symlinks make resolve() raise (RuntimeError before Python
+            # 3.13, OSError after); skip the entry instead of aborting discovery.
+            try:
+                return item.resolve()
+            except (OSError, RuntimeError):
+                logger.warning("Skipping unresolvable path: %s", item)
+                return None
+
         return sorted(
             resolved
-            for resolved in (item.resolve() for item in iterator)
-            if resolved.is_file()
+            for resolved in (safe_resolve(item) for item in iterator)
+            if resolved is not None
+            and resolved.is_file()
             and resolved.suffix.lower() in SUPPORTED_EXTENSIONS
             and inside_root(resolved)
         )

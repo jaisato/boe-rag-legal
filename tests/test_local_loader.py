@@ -41,3 +41,14 @@ def test_discover_skips_symlinks_escaping_allowed_root(tmp_path: Path) -> None:
     assert [p.name for p in found] == ["ok.txt"]
     # Without a root (CLI usage) behaviour is unchanged.
     assert len(loader.discover(inbox)) == 2
+
+
+def test_discover_skips_cyclic_symlinks(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "ok.txt").write_text("hola", encoding="utf-8")
+    # Self-referential symlink: Path.resolve() raises on it (RuntimeError < 3.13).
+    (inbox / "loop.txt").symlink_to(inbox / "loop.txt")
+    loader = LocalDocumentLoader(Settings(data_dir=tmp_path, ocr_backend="off"))
+    assert [p.name for p in loader.discover(inbox, allowed_root=tmp_path)] == ["ok.txt"]
+    assert [p.name for p in loader.discover(inbox)] == ["ok.txt"]
