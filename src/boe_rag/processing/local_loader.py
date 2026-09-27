@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import logging
 import mimetypes
 import os
+import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import fitz
@@ -85,18 +86,21 @@ class LocalDocumentLoader:
         return f"LOCAL-{digest}"
 
     @staticmethod
-    def _read_bytes(path: Path, root: Path | None) -> bytes:
-        """Read ``path`` once; with ``root``, only if it is still confined to it.
+    @contextmanager
+    def _confined_source(path: Path, root: Path | None) -> Iterator[Path]:
+        """Yield a path to parse; with ``root``, a private snapshot of a confined file.
 
         ``discover`` validates paths earlier, but an entry may be swapped for a
         symlink before it is opened. The check is repeated right before opening,
         the final component is opened with ``O_NOFOLLOW`` and, where the platform
         exposes it, the path of the opened descriptor is verified as well (this
-        also catches a parent directory swapped for a symlink). Every parser then
-        works on these bytes, so nothing is reopened by path afterwards.
+        also catches a parent directory swapped for a symlink). The descriptor is
+        then streamed to a private temporary file, so parsers never reopen the
+        original path and large files are not buffered in memory.
         """
         if root is None:
-            return path.read_bytes()
+            yield path
+            return
         if not _is_within(path, root):
             raise ValueError("Path resolves outside the allowed root")
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -104,7 +108,13 @@ class LocalDocumentLoader:
             fd_link = Path(f"/proc/self/fd/{fd}")
             if fd_link.is_symlink() and not _is_within(Path(os.readlink(fd_link)), root):
                 raise ValueError("Path resolves outside the allowed root")
-            return handle.read()
+            with tempfile.NamedTemporaryFile(suffix=path.suffix, delete=False) as snapshot:
+                shutil.copyfileobj(handle, snapshot)
+        snapshot_path = Path(snapshot.name)
+        try:
+            yield snapshot_path
+        finally:
+            snapshot_path.unlink(missing_ok=True)
 
     def load(self, path: Path, *, allowed_root: Path | None = None) -> LegalDocument:
         path = path.expanduser().resolve()
@@ -112,23 +122,23 @@ class LocalDocumentLoader:
         if suffix not in SUPPORTED_EXTENSIONS:
             raise ValueError(f"Unsupported file type: {suffix}")
         root = allowed_root.expanduser().resolve() if allowed_root is not None else None
-        data = self._read_bytes(path, root)
         document_id = self._document_id(path)
-        if suffix in PDF_EXTENSIONS:
-            sections, ocr_used = self._load_pdf(data, document_id)
-        elif suffix in DOCX_EXTENSIONS:
-            sections = self._load_docx(data, document_id)
-            ocr_used = False
-        elif suffix in HTML_EXTENSIONS or suffix in XML_EXTENSIONS:
-            sections = self._load_markup(data, path, document_id)
-            ocr_used = False
-        elif suffix in IMAGE_EXTENSIONS:
-            text = self._recognize_bytes(data, suffix)
-            sections = [self._section(document_id, 0, "Imagen OCR", text)] if text else []
-            ocr_used = bool(text)
-        else:
-            sections = self._load_text(data, path, document_id)
-            ocr_used = False
+        with self._confined_source(path, root) as source:
+            if suffix in PDF_EXTENSIONS:
+                sections, ocr_used = self._load_pdf(source, document_id)
+            elif suffix in DOCX_EXTENSIONS:
+                sections = self._load_docx(source, document_id)
+                ocr_used = False
+            elif suffix in HTML_EXTENSIONS or suffix in XML_EXTENSIONS:
+                sections = self._load_markup(source, path, document_id)
+                ocr_used = False
+            elif suffix in IMAGE_EXTENSIONS:
+                text = self.ocr.recognize(source)
+                sections = [self._section(document_id, 0, "Imagen OCR", text)] if text else []
+                ocr_used = bool(text)
+            else:
+                sections = self._load_text(source, path, document_id)
+                ocr_used = False
         if not sections:
             raise ValueError(f"No text could be extracted from {path}")
         return LegalDocument(
@@ -155,20 +165,10 @@ class LocalDocumentLoader:
             article_number=extract_article_number(title, text),
         )
 
-    def _recognize_bytes(self, data: bytes, suffix: str) -> str:
-        # The OCR backends take a path: hand them a private copy of the bytes.
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
-            handle.write(data)
-            image_path = Path(handle.name)
-        try:
-            return self.ocr.recognize(image_path)
-        finally:
-            image_path.unlink(missing_ok=True)
-
-    def _load_pdf(self, data: bytes, doc_id: str) -> tuple[list[LegalSection], bool]:
+    def _load_pdf(self, source: Path, doc_id: str) -> tuple[list[LegalSection], bool]:
         sections: list[LegalSection] = []
         ocr_used = False
-        with fitz.open(stream=data, filetype="pdf") as pdf:
+        with fitz.open(source) as pdf:
             for page_number, page in enumerate(pdf, start=1):
                 text = clean_text(page.get_text("text", sort=True))
                 if (
@@ -191,8 +191,8 @@ class LocalDocumentLoader:
                     sections.append(self._section(doc_id, len(sections), f"Página {page_number}", text))
         return sections, ocr_used
 
-    def _load_docx(self, data: bytes, doc_id: str) -> list[LegalSection]:
-        document = DocxDocument(io.BytesIO(data))
+    def _load_docx(self, source: Path, doc_id: str) -> list[LegalSection]:
+        document = DocxDocument(source)
         sections: list[LegalSection] = []
         current_title = "Documento"
         parts: list[str] = []
@@ -220,8 +220,8 @@ class LocalDocumentLoader:
         flush()
         return sections
 
-    def _load_markup(self, data: bytes, path: Path, doc_id: str) -> list[LegalSection]:
-        content = data.decode("utf-8", errors="replace")
+    def _load_markup(self, source: Path, path: Path, doc_id: str) -> list[LegalSection]:
+        content = source.read_text(encoding="utf-8", errors="replace")
         parser = "xml" if path.suffix.lower() == ".xml" else "html.parser"
         soup = BeautifulSoup(content, parser)
         sections: list[LegalSection] = []
@@ -253,7 +253,7 @@ class LocalDocumentLoader:
                 sections.append(self._section(doc_id, 0, path.stem, text))
         return sections
 
-    def _load_text(self, data: bytes, path: Path, doc_id: str) -> list[LegalSection]:
-        text = data.decode("utf-8", errors="replace")
+    def _load_text(self, source: Path, path: Path, doc_id: str) -> list[LegalSection]:
+        text = source.read_text(encoding="utf-8", errors="replace")
         clean = clean_text(text)
         return [self._section(doc_id, 0, path.stem, clean)] if clean else []
