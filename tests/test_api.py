@@ -27,3 +27,5 @@ def test_api_key_comparison_uses_raw_header_bytes() -> None:
     assert _valid_key("clave-n", "clave-ñ") is False
     assert _valid_key("Ā", "clave-ñ") is False
     assert _valid_key("x", "") is False
+    # `requests` envía un str no ASCII en latin-1: Starlette lo expone tal cual.
+    assert _valid_key("clave-ñ", "clave-ñ") is True

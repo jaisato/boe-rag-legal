@@ -168,15 +168,20 @@ jobs = JobManager(settings.max_ingestion_workers)
 
 def _valid_key(provided: str, expected: str) -> bool:
     # Starlette decodifica las cabeceras como latin-1: `encode("latin-1")` recupera
-    # los bytes enviados, que se comparan con la clave configurada en UTF-8.
-    # Re-codificar en UTF-8 la cabecera rechazaba siempre una clave no ASCII correcta.
+    # los bytes enviados. Se aceptan las dos codificaciones habituales de la clave:
+    # UTF-8 (curl, navegadores, httpx) y latin-1 (p. ej. `requests` con un str).
     if not expected:
         return False
     try:
         raw = provided.encode("latin-1")
     except UnicodeEncodeError:
         return False
-    return hmac.compare_digest(raw, expected.encode("utf-8"))
+    candidates = [expected.encode("utf-8")]
+    with suppress(UnicodeEncodeError):
+        candidates.append(expected.encode("latin-1"))
+    # Se evalúan todas las comparaciones (sin cortocircuito) en tiempo constante.
+    matches = [hmac.compare_digest(raw, candidate) for candidate in candidates]
+    return any(matches)
 
 
 def require_api_key(x_api_key: str = Header(default="")) -> None:
