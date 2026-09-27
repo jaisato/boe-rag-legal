@@ -109,8 +109,14 @@ class LocalDocumentLoader:
             if fd_link.is_symlink() and not _is_within(Path(os.readlink(fd_link)), root):
                 raise ValueError("Path resolves outside the allowed root")
             with tempfile.NamedTemporaryFile(suffix=path.suffix, delete=False) as snapshot:
-                shutil.copyfileobj(handle, snapshot)
-        snapshot_path = Path(snapshot.name)
+                snapshot_path = Path(snapshot.name)
+                try:
+                    shutil.copyfileobj(handle, snapshot)
+                except BaseException:
+                    # delete=False: a failed copy must not leave a partial snapshot.
+                    snapshot.close()
+                    snapshot_path.unlink(missing_ok=True)
+                    raise
         try:
             yield snapshot_path
         finally:

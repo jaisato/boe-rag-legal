@@ -108,3 +108,26 @@ def test_load_pdf_and_docx_inside_allowed_root(tmp_path: Path) -> None:
     loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
     assert "diez dias" in loader.load(pdf_path, allowed_root=root).text
     assert "quince dias" in loader.load(docx_path, allowed_root=root).text
+
+
+def test_failed_snapshot_copy_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from boe_rag.processing import local_loader
+
+    root, inbox, _ = _confined_inbox(tmp_path)
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(snapshots))
+
+    def failing_copy(src, dst, *args, **kwargs):
+        dst.write(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(local_loader.shutil, "copyfileobj", failing_copy)
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    with pytest.raises(OSError, match="disk full"):
+        loader.load(inbox / "ok.txt", allowed_root=root)
+    assert list(snapshots.iterdir()) == []
