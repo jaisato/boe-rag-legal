@@ -299,7 +299,8 @@ class IngestionService:
         )
         for file_path in discovered:
             try:
-                document = self.local_loader.load(file_path)
+                # Re-validated against allowed_root right before opening (TOCTOU).
+                document = self.local_loader.load(file_path, allowed_root=allowed_root)
                 results.append(self.index_document(document, force=force))
             except Exception as exc:
                 logger.exception("Failed to ingest local file %s", file_path)

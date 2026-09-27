@@ -1,4 +1,7 @@
+import os
 from pathlib import Path
+
+import pytest
 
 from boe_rag.config import Settings
 from boe_rag.processing.local_loader import LocalDocumentLoader
@@ -52,3 +55,56 @@ def test_discover_skips_cyclic_symlinks(tmp_path: Path) -> None:
     loader = LocalDocumentLoader(Settings(data_dir=tmp_path, ocr_backend="off"))
     assert [p.name for p in loader.discover(inbox, allowed_root=tmp_path)] == ["ok.txt"]
     assert [p.name for p in loader.discover(inbox)] == ["ok.txt"]
+
+
+def _confined_inbox(tmp_path: Path) -> tuple[Path, Path, Path]:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "ok.txt").write_text("secreto", encoding="utf-8")
+    root = tmp_path / "data"
+    inbox = root / "inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "ok.txt").write_text("hola", encoding="utf-8")
+    return root, inbox, outside
+
+
+def test_load_rejects_file_swapped_for_symlink_after_discovery(tmp_path: Path) -> None:
+    root, inbox, outside = _confined_inbox(tmp_path)
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    (found,) = loader.discover(inbox, allowed_root=root)
+    # TOCTOU: the validated entry is replaced by a symlink before it is opened.
+    found.unlink()
+    found.symlink_to(outside / "ok.txt")
+    with pytest.raises((ValueError, OSError)):
+        loader.load(found, allowed_root=root)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+def test_load_rejects_parent_dir_swapped_for_symlink_after_discovery(tmp_path: Path) -> None:
+    root, inbox, outside = _confined_inbox(tmp_path)
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    (found,) = loader.discover(inbox, allowed_root=root)
+    (inbox / "ok.txt").unlink()
+    inbox.rmdir()
+    inbox.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError):
+        loader.load(found, allowed_root=root)
+
+
+def test_load_pdf_and_docx_inside_allowed_root(tmp_path: Path) -> None:
+    import fitz
+    from docx import Document as DocxDocument
+
+    root = tmp_path / "data"
+    root.mkdir()
+    pdf_path = root / "ley.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Articulo 1. El plazo es de diez dias.")
+        pdf.save(pdf_path)
+    docx_path = root / "orden.docx"
+    docx = DocxDocument()
+    docx.add_paragraph("El plazo es de quince dias.")
+    docx.save(docx_path)
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    assert "diez dias" in loader.load(pdf_path, allowed_root=root).text
+    assert "quince dias" in loader.load(docx_path, allowed_root=root).text
