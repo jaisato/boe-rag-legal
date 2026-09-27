@@ -31,19 +31,35 @@ class LocalDocumentLoader:
         self.settings = settings
         self.ocr = ocr or build_ocr_backend(settings)
 
-    def discover(self, path: Path, recursive: bool = True) -> list[Path]:
+    def discover(
+        self, path: Path, recursive: bool = True, allowed_root: Path | None = None
+    ) -> list[Path]:
+        """List supported files under ``path``.
+
+        With ``allowed_root``, files whose resolved path escapes that directory
+        (e.g. through a symlink placed in the inbox) are skipped.
+        """
         path = path.expanduser().resolve()
+        root = allowed_root.expanduser().resolve() if allowed_root is not None else None
+
+        def inside_root(item: Path) -> bool:
+            return root is None or item == root or root in item.parents
+
         if path.is_file():
             if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
                 raise ValueError(f"Unsupported file type: {path.suffix}")
+            if not inside_root(path):
+                raise ValueError("Path resolves outside the allowed root")
             return [path]
         if not path.is_dir():
             raise FileNotFoundError(path)
         iterator: Iterable[Path] = path.rglob("*") if recursive else path.glob("*")
         return sorted(
-            item.resolve()
-            for item in iterator
-            if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS
+            resolved
+            for resolved in (item.resolve() for item in iterator)
+            if resolved.is_file()
+            and resolved.suffix.lower() in SUPPORTED_EXTENSIONS
+            and inside_root(resolved)
         )
 
     @staticmethod

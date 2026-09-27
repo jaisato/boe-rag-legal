@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import threading
 import time
 from datetime import date
@@ -16,6 +17,8 @@ from boe_rag.config import Settings
 from boe_rag.utils import date_to_boe, parse_iso_date, sha256_text
 
 logger = logging.getLogger(__name__)
+# e.g. BOE-A-2015-10565; rejects "/", "..", "?" and other URL path injection.
+_BOE_ID_RE = re.compile(r"BOE-[A-Z]-\d{4}-\d{1,6}")
 
 
 class BoeClient:
@@ -34,6 +37,9 @@ class BoeClient:
                 "User-Agent": settings.boe_user_agent,
                 "Accept-Language": "es",
             },
+            # Request hooks also run for every redirect hop, so a redirect can
+            # never take the client outside the configured BOE host (SSRF).
+            event_hooks={"request": [self._check_request_host]},
         )
         settings.raw_dir.mkdir(parents=True, exist_ok=True)
 
@@ -45,6 +51,13 @@ class BoeClient:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def _check_request_host(self, request: httpx.Request) -> None:
+        expected = urlparse(self.base_url).hostname
+        if request.url.scheme not in {"http", "https"} or request.url.host != expected:
+            raise httpx.RequestError(
+                f"Refusing to fetch non-BOE host: {request.url.host}", request=request
+            )
 
     def _validate_url(self, url: str) -> str:
         absolute = urljoin(f"{self.base_url}/", url)
@@ -218,7 +231,7 @@ class BoeClient:
         return payload
 
     def get_consolidated_xml(self, document_id: str, *, force: bool = False) -> bytes:
-        if not document_id.startswith("BOE-"):
+        if not _BOE_ID_RE.fullmatch(document_id):
             raise ValueError(f"Invalid BOE identifier: {document_id}")
         cache = self._cache_path("consolidated", document_id, ".xml")
         return self._request(

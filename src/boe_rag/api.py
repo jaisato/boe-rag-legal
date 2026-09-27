@@ -177,7 +177,16 @@ def require_api_key(x_api_key: str = Header(default="")) -> None:
 
 def require_admin_key(x_api_key: str = Header(default="")) -> None:
     expected = settings.admin_api_key or settings.api_key
-    if expected and not _valid_key(x_api_key, expected):
+    if not expected:
+        # Ingestion endpoints read local files and trigger heavy outbound jobs:
+        # never leave them unauthenticated in production.
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ADMIN_API_KEY/API_KEY must be configured in production",
+            )
+        return
+    if not _valid_key(x_api_key, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin API key")
 
 
@@ -368,7 +377,12 @@ def ingest_local(request: LocalIngestRequest) -> JobStatus:
 
     def task() -> Any:
         with IngestionService(get_runtime()) as service:
-            return service.ingest_local(path, recursive=request.recursive, force=request.force)
+            return service.ingest_local(
+                path,
+                recursive=request.recursive,
+                force=request.force,
+                allowed_root=settings.data_dir.resolve(),
+            )
 
     return jobs.submit("local", task)
 

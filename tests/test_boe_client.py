@@ -37,3 +37,36 @@ def test_cache_ttl_distinguishes_fresh_and_stale(tmp_path: Path) -> None:
     os.utime(path, (old, old))
     assert BoeClient._cache_is_fresh(path, 60) is False
     assert BoeClient._cache_is_fresh(path, -1) is True
+
+
+def test_redirect_to_foreign_host_is_refused(tmp_path: Path) -> None:
+    import httpx
+
+    from boe_rag.config import Settings
+
+    settings = Settings(data_dir=tmp_path, boe_max_retries=1, boe_request_interval_seconds=0)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.host == "www.boe.es":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest"})
+        return httpx.Response(200, content=b"secret")
+
+    client = BoeClient(settings)
+    client._client._transport = httpx.MockTransport(handler)
+    client._client._mounts = {}  # ignore proxy mounts from the environment
+    with pytest.raises(RuntimeError, match="non-BOE host"):
+        client._request("/datosabiertos/x", accept="application/xml")
+    assert all("169.254.169.254" not in url for url in calls)
+    client.close()
+
+
+@pytest.mark.parametrize("bad_id", ["BOE-A-2015-1/../../x", "BOE-../../etc", "BOE-A-2015-1?x=1"])
+def test_consolidated_id_is_strictly_validated(tmp_path: Path, bad_id: str) -> None:
+    from boe_rag.config import Settings
+
+    client = BoeClient(Settings(data_dir=tmp_path))
+    with pytest.raises(ValueError, match="Invalid BOE identifier"):
+        client.get_consolidated_xml(bad_id)
+    client.close()

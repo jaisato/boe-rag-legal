@@ -22,3 +22,22 @@ def test_load_local_text(tmp_path: Path) -> None:
     assert document.metadata["filename"] == "nota.md"
     assert "absolute_path" not in document.metadata
     assert document.source_url is None
+
+
+def test_discover_skips_symlinks_escaping_allowed_root(tmp_path: Path) -> None:
+    from boe_rag.config import Settings
+    from boe_rag.processing.local_loader import LocalDocumentLoader
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secreto", encoding="utf-8")
+    root = tmp_path / "data"
+    inbox = root / "inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "ok.txt").write_text("hola", encoding="utf-8")
+    (inbox / "link.txt").symlink_to(outside / "secret.txt")
+    loader = LocalDocumentLoader(Settings(data_dir=root, ocr_backend="off"))
+    found = loader.discover(inbox, allowed_root=root)
+    assert [p.name for p in found] == ["ok.txt"]
+    # Without a root (CLI usage) behaviour is unchanged.
+    assert len(loader.discover(inbox)) == 2
