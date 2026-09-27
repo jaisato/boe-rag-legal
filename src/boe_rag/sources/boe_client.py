@@ -52,21 +52,33 @@ class BoeClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    @staticmethod
+    def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+        """Normalized (scheme, host, effective port) of ``url``."""
+        scheme = url.scheme.lower()
+        port = url.port or {"https": 443, "http": 80}.get(scheme)
+        return scheme, (url.host or "").lower(), port
+
+    def _same_origin(self, url: httpx.URL) -> bool:
+        # Scheme, host and effective port must all match base_url: a redirect to
+        # another port or an https->http downgrade is refused like a foreign host.
+        return self._origin(url) == self._origin(httpx.URL(self.base_url))
+
     def _check_request_host(self, request: httpx.Request) -> None:
-        expected = urlparse(self.base_url).hostname
-        if request.url.scheme not in {"http", "https"} or request.url.host != expected:
+        if not self._same_origin(request.url):
             raise httpx.RequestError(
-                f"Refusing to fetch non-BOE host: {request.url.host}", request=request
+                f"Refusing to fetch non-BOE host: {request.url.scheme}://{request.url.host}"
+                f"{'' if request.url.port is None else f':{request.url.port}'}",
+                request=request,
             )
 
     def _validate_url(self, url: str) -> str:
         absolute = urljoin(f"{self.base_url}/", url)
-        expected = urlparse(self.base_url)
         parsed = urlparse(absolute)
         if parsed.scheme not in {"http", "https"}:
             raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
-        if parsed.hostname != expected.hostname:
-            raise ValueError(f"Refusing to fetch non-BOE host: {parsed.hostname}")
+        if not self._same_origin(httpx.URL(absolute)):
+            raise ValueError(f"Refusing to fetch non-BOE host: {parsed.netloc}")
         return absolute
 
     def _throttle(self) -> None:

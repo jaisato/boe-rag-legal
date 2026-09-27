@@ -70,3 +70,57 @@ def test_consolidated_id_is_strictly_validated(tmp_path: Path, bad_id: str) -> N
     with pytest.raises(ValueError, match="Invalid BOE identifier"):
         client.get_consolidated_xml(bad_id)
     client.close()
+
+
+def _redirecting_client(tmp_path: Path, location: str):
+    import httpx
+
+    from boe_rag.config import Settings
+
+    settings = Settings(data_dir=tmp_path, boe_max_retries=1, boe_request_interval_seconds=0)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == "/datosabiertos/x":
+            return httpx.Response(302, headers={"Location": location})
+        return httpx.Response(200, content=b"<ok/>")
+
+    client = BoeClient(settings)
+    client._client._transport = httpx.MockTransport(handler)
+    client._client._mounts = {}  # ignore proxy mounts from the environment
+    return client, calls
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://www.boe.es:8080/datosabiertos/y", "http://www.boe.es/datosabiertos/y"],
+)
+def test_redirect_to_other_port_or_scheme_is_refused(tmp_path: Path, location: str) -> None:
+    client, calls = _redirecting_client(tmp_path, location)
+    assert client.base_url.startswith("https://www.boe.es")
+    with pytest.raises(RuntimeError, match="non-BOE host"):
+        client._request("/datosabiertos/x", accept="application/xml")
+    assert location not in calls
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "location", ["https://www.boe.es/datosabiertos/y", "https://WWW.BOE.ES:443/datosabiertos/y"]
+)
+def test_same_origin_redirect_is_allowed(tmp_path: Path, location: str) -> None:
+    client, calls = _redirecting_client(tmp_path, location)
+    client._request("/datosabiertos/x", accept="application/xml")
+    assert calls[-1].endswith("/datosabiertos/y")
+    client.close()
+
+
+def test_validate_url_rejects_other_port_and_downgrade(tmp_path: Path) -> None:
+    from boe_rag.config import Settings
+
+    client = BoeClient(Settings(data_dir=tmp_path))
+    assert client._validate_url("/datosabiertos/x").startswith("https://www.boe.es/")
+    for bad in ("https://www.boe.es:8080/x", "http://www.boe.es/x"):
+        with pytest.raises(ValueError, match="non-BOE host"):
+            client._validate_url(bad)
+    client.close()
