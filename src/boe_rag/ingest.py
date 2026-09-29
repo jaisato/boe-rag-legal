@@ -286,12 +286,21 @@ class IngestionService:
         return self.ingest_ids(identifiers, as_of=as_of, force=force)
 
     def ingest_local(
-        self, path: Path, *, recursive: bool = True, force: bool = False
+        self,
+        path: Path,
+        *,
+        recursive: bool = True,
+        force: bool = False,
+        allowed_root: Path | None = None,
     ) -> list[IngestionResult]:
         results: list[IngestionResult] = []
-        for file_path in self.local_loader.discover(path, recursive=recursive):
+        discovered = self.local_loader.discover(
+            path, recursive=recursive, allowed_root=allowed_root
+        )
+        for file_path in discovered:
             try:
-                document = self.local_loader.load(file_path)
+                # Re-validated against allowed_root right before opening (TOCTOU).
+                document = self.local_loader.load(file_path, allowed_root=allowed_root)
                 results.append(self.index_document(document, force=force))
             except Exception as exc:
                 logger.exception("Failed to ingest local file %s", file_path)

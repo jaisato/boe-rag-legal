@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import threading
 import time
 from datetime import date
@@ -16,6 +17,8 @@ from boe_rag.config import Settings
 from boe_rag.utils import date_to_boe, parse_iso_date, sha256_text
 
 logger = logging.getLogger(__name__)
+# e.g. BOE-A-2015-10565; rejects "/", "..", "?" and other URL path injection.
+_BOE_ID_RE = re.compile(r"BOE-[A-Z]-\d{4}-\d{1,6}")
 
 
 class BoeClient:
@@ -34,6 +37,9 @@ class BoeClient:
                 "User-Agent": settings.boe_user_agent,
                 "Accept-Language": "es",
             },
+            # Request hooks also run for every redirect hop, so a redirect can
+            # never take the client outside the configured BOE host (SSRF).
+            event_hooks={"request": [self._check_request_host]},
         )
         settings.raw_dir.mkdir(parents=True, exist_ok=True)
 
@@ -46,14 +52,33 @@ class BoeClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    @staticmethod
+    def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+        """Normalized (scheme, host, effective port) of ``url``."""
+        scheme = url.scheme.lower()
+        port = url.port or {"https": 443, "http": 80}.get(scheme)
+        return scheme, (url.host or "").lower(), port
+
+    def _same_origin(self, url: httpx.URL) -> bool:
+        # Scheme, host and effective port must all match base_url: a redirect to
+        # another port or an https->http downgrade is refused like a foreign host.
+        return self._origin(url) == self._origin(httpx.URL(self.base_url))
+
+    def _check_request_host(self, request: httpx.Request) -> None:
+        if not self._same_origin(request.url):
+            raise httpx.RequestError(
+                f"Refusing to fetch non-BOE host: {request.url.scheme}://{request.url.host}"
+                f"{'' if request.url.port is None else f':{request.url.port}'}",
+                request=request,
+            )
+
     def _validate_url(self, url: str) -> str:
         absolute = urljoin(f"{self.base_url}/", url)
-        expected = urlparse(self.base_url)
         parsed = urlparse(absolute)
         if parsed.scheme not in {"http", "https"}:
             raise ValueError(f"Unsupported URL scheme: {parsed.scheme}")
-        if parsed.hostname != expected.hostname:
-            raise ValueError(f"Refusing to fetch non-BOE host: {parsed.hostname}")
+        if not self._same_origin(httpx.URL(absolute)):
+            raise ValueError(f"Refusing to fetch non-BOE host: {parsed.netloc}")
         return absolute
 
     def _throttle(self) -> None:
@@ -218,7 +243,7 @@ class BoeClient:
         return payload
 
     def get_consolidated_xml(self, document_id: str, *, force: bool = False) -> bytes:
-        if not document_id.startswith("BOE-"):
+        if not _BOE_ID_RE.fullmatch(document_id):
             raise ValueError(f"Invalid BOE identifier: {document_id}")
         cache = self._cache_path("consolidated", document_id, ".xml")
         return self._request(

@@ -167,7 +167,21 @@ jobs = JobManager(settings.max_ingestion_workers)
 
 
 def _valid_key(provided: str, expected: str) -> bool:
-    return bool(expected) and hmac.compare_digest(provided.encode(), expected.encode())
+    # Starlette decodifica las cabeceras como latin-1: `encode("latin-1")` recupera
+    # los bytes enviados. Se aceptan las dos codificaciones habituales de la clave:
+    # UTF-8 (curl, navegadores, httpx) y latin-1 (p. ej. `requests` con un str).
+    if not expected:
+        return False
+    try:
+        raw = provided.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    candidates = [expected.encode("utf-8")]
+    with suppress(UnicodeEncodeError):
+        candidates.append(expected.encode("latin-1"))
+    # Se evalúan todas las comparaciones (sin cortocircuito) en tiempo constante.
+    matches = [hmac.compare_digest(raw, candidate) for candidate in candidates]
+    return any(matches)
 
 
 def require_api_key(x_api_key: str = Header(default="")) -> None:
@@ -177,7 +191,16 @@ def require_api_key(x_api_key: str = Header(default="")) -> None:
 
 def require_admin_key(x_api_key: str = Header(default="")) -> None:
     expected = settings.admin_api_key or settings.api_key
-    if expected and not _valid_key(x_api_key, expected):
+    if not expected:
+        # Ingestion endpoints read local files and trigger heavy outbound jobs:
+        # never leave them unauthenticated in production.
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ADMIN_API_KEY/API_KEY must be configured in production",
+            )
+        return
+    if not _valid_key(x_api_key, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin API key")
 
 
@@ -368,7 +391,12 @@ def ingest_local(request: LocalIngestRequest) -> JobStatus:
 
     def task() -> Any:
         with IngestionService(get_runtime()) as service:
-            return service.ingest_local(path, recursive=request.recursive, force=request.force)
+            return service.ingest_local(
+                path,
+                recursive=request.recursive,
+                force=request.force,
+                allowed_root=settings.data_dir.resolve(),
+            )
 
     return jobs.submit("local", task)
 
