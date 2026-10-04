@@ -1,3 +1,6 @@
+# CI: ruff y pytest los ejecuta el workflow reutilizable python-ci de
+# jaisato/.github; aquí solo quedan las entradas que diferencian a este
+# repositorio y la comprobación propia (byte-compile) que el reutilizable no cubre.
 name: ci
 
 on:
@@ -8,16 +11,31 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  python:
+    name: Python
+    uses: jaisato/.github/.github/workflows/python-ci.yml@main
+    with:
+      python-versions: '["3.11"]'
+      # Extra `dev` de pyproject.toml: ruff, mypy, pytest y pytest-cov.
+      install-command: pip install -e ".[dev]"
+      ruff-paths: src tests
+      # ruff format --check no formaba parte del CI anterior y el repo no lo pasa.
+      ruff-format: false
+      # mypy (make lint) tampoco se ejecutaba en CI y hoy no pasa: sigue apagado.
+      run-mypy: false
+      # pytest toma -q --disable-warnings --maxfail=1 de pyproject.toml (addopts).
+
+  byte-compile:
+    name: Byte-compile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-          cache: pip
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e '.[dev]'
-      - run: ruff check src tests
-      - run: python -m compileall -q src
-      - run: pytest
+
+      - name: python -m compileall
+        run: python -m compileall -q src
