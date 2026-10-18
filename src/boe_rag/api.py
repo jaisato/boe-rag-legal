@@ -114,15 +114,26 @@ class LocalIngestRequest(BaseModel):
 
 
 class JobManager:
-    def __init__(self, workers: int) -> None:
+    # Los trabajos terminados (con su `result` completo) se guardan en memoria:
+    # se conservan solo los más recientes para que el proceso no crezca sin límite.
+    MAX_FINISHED_JOBS = 200
+
+    def __init__(self, workers: int, max_finished: int = MAX_FINISHED_JOBS) -> None:
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="boe-ingest")
         self.jobs: dict[str, JobStatus] = {}
         self.lock = threading.RLock()
+        self.max_finished = max_finished
+
+    def _prune(self) -> None:
+        finished = [job_id for job_id, job in self.jobs.items() if job.finished_at is not None]
+        for job_id in finished[: max(0, len(finished) - self.max_finished)]:
+            del self.jobs[job_id]
 
     def submit(self, kind: str, task: Callable[[], Any]) -> JobStatus:
         job = JobStatus(id=str(uuid.uuid4()), kind=kind)
         with self.lock:
             self.jobs[job.id] = job
+            snapshot = job.model_copy(deep=True)
 
         def runner() -> None:
             with self.lock:
@@ -151,13 +162,16 @@ class JobManager:
             finally:
                 with self.lock:
                     job.finished_at = datetime.now(UTC).isoformat()
+                    self._prune()
 
         self.executor.submit(runner)
-        return job
+        # Copia: el hilo del trabajo puede estar mutando `job` mientras se serializa.
+        return snapshot
 
     def get(self, job_id: str) -> JobStatus | None:
         with self.lock:
-            return self.jobs.get(job_id)
+            job = self.jobs.get(job_id)
+            return job.model_copy(deep=True) if job is not None else None
 
     def close(self) -> None:
         self.executor.shutdown(wait=False, cancel_futures=False)
@@ -265,18 +279,25 @@ def live() -> dict[str, Any]:
     return {"status": "ok", "version": __version__, "time": datetime.now(UTC).isoformat()}
 
 
+def _not_ready(detail: Any) -> HTTPException:
+    # /health/ready no requiere clave: en producción no se exponen los errores
+    # internos del backend vectorial (hosts, DSN, trazas); quedan en el log.
+    logger.warning("Readiness check failed: %s", detail)
+    if settings.app_env == "production":
+        detail = "Service not ready"
+    return HTTPException(status_code=503, detail=detail)
+
+
 @app.get("/health/ready")
 async def ready() -> dict[str, Any]:
     try:
         health = await run_in_threadpool(get_runtime().health)
-        vector_ok = bool(health.get("vector_store", {}).get("ok"))  # type: ignore[union-attr]
-        if not vector_ok:
-            raise HTTPException(status_code=503, detail=health)
-        return {"status": "ready", **health}
-    except HTTPException:
-        raise
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise _not_ready(str(exc)) from exc
+    vector_ok = bool(health.get("vector_store", {}).get("ok"))  # type: ignore[union-attr]
+    if not vector_ok:
+        raise _not_ready(health)
+    return {"status": "ready", **health}
 
 
 @app.get("/metrics", include_in_schema=False)
