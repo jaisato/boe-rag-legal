@@ -58,3 +58,39 @@ def test_readiness_hides_backend_errors_in_production(monkeypatch) -> None:
         response = client.get("/health/ready")
     assert response.status_code == 503
     assert "secret" not in response.text
+
+
+def test_read_only_api_key_cannot_escalate_to_admin(monkeypatch) -> None:
+    from boe_rag import api
+
+    monkeypatch.setattr(api.settings, "api_key", "read-only-secret")
+    monkeypatch.setattr(api.settings, "admin_api_key", "")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/ingest/day",
+            json={"date": "2025-01-02"},
+            headers={"X-API-Key": "read-only-secret"},
+        )
+    assert response.status_code == 503
+
+
+def test_require_api_key_fails_closed_in_production_when_unset(monkeypatch) -> None:
+    from boe_rag import api
+
+    monkeypatch.setattr(api.settings, "app_env", "production")
+    monkeypatch.setattr(api.settings, "api_key", "")
+    with TestClient(app) as client:
+        response = client.get("/api/v1/stats")
+    assert response.status_code == 503
+
+
+def test_range_ingest_rejects_excessive_date_window(monkeypatch) -> None:
+    from boe_rag import api
+
+    monkeypatch.setattr(api.settings, "max_ingest_range_days", 7)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/ingest/range",
+            json={"from_date": "2025-01-01", "to_date": "2025-02-15"},
+        )
+    assert response.status_code == 422

@@ -4,7 +4,21 @@ import math
 import re
 from typing import Any
 
-from rapidfuzz.fuzz import token_set_ratio
+try:
+    from rapidfuzz.fuzz import token_set_ratio
+except ImportError:
+    from difflib import SequenceMatcher
+
+    def token_set_ratio(s1: str, s2: str) -> float:
+        t1, t2 = set(s1.split()), set(s2.split())
+        common = " ".join(sorted(t1 & t2))
+        c1 = " ".join(sorted(t1))
+        c2 = " ".join(sorted(t2))
+        return 100.0 * max(
+            SequenceMatcher(None, common, c1).ratio() if common else 0.0,
+            SequenceMatcher(None, common, c2).ratio() if common else 0.0,
+            SequenceMatcher(None, c1, c2).ratio(),
+        )
 
 from boe_rag.models import SearchHit
 from boe_rag.utils import normalized_key

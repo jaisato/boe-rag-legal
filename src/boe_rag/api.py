@@ -8,6 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,10 @@ class RangeIngestRequest(BaseModel):
             raise ValueError("from_date and to_date must use YYYY-MM-DD or YYYYMMDD")
         if start > end:
             raise ValueError("from_date cannot be after to_date")
+        if (end - start).days > settings.max_ingest_range_days:
+            raise ValueError(
+                f"Date range cannot exceed {settings.max_ingest_range_days} days"
+            )
         return self
 
 
@@ -199,23 +204,35 @@ def _valid_key(provided: str, expected: str) -> bool:
 
 
 def require_api_key(x_api_key: str = Header(default="")) -> None:
-    if settings.api_key and not _valid_key(x_api_key, settings.api_key):
+    if not settings.api_key:
+        if settings.app_env == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="API_KEY must be configured in production",
+            )
+        return
+    if not _valid_key(x_api_key, settings.api_key):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
 def require_admin_key(x_api_key: str = Header(default="")) -> None:
-    expected = settings.admin_api_key or settings.api_key
+    expected = settings.admin_api_key
     if not expected:
         # Ingestion endpoints read local files and trigger heavy outbound jobs:
-        # never leave them unauthenticated in production.
-        if settings.app_env == "production":
+        # never leave them unauthenticated in production or fall back to read-only API_KEY.
+        if settings.app_env == "production" or settings.api_key:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="ADMIN_API_KEY/API_KEY must be configured in production",
+                detail="ADMIN_API_KEY must be configured",
             )
         return
     if not _valid_key(x_api_key, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin API key")
+
+
+@lru_cache(maxsize=1)
+def get_rag_service() -> RAGService:
+    return RAGService(get_runtime())
 
 
 def _safe_local_path(raw: str) -> Path:
@@ -321,7 +338,7 @@ async def stats() -> dict[str, Any]:
 
 @app.post("/api/v1/search", dependencies=[Depends(require_api_key)])
 async def search(request: SearchRequest) -> dict[str, Any]:
-    service = RAGService(get_runtime())
+    service = get_rag_service()
     hits = await run_in_threadpool(
         service.search,
         request.query,
@@ -339,7 +356,7 @@ async def search(request: SearchRequest) -> dict[str, Any]:
 
 @app.post("/api/v1/query", dependencies=[Depends(require_api_key)])
 async def query(request: QueryRequest) -> dict[str, Any]:
-    service = RAGService(get_runtime())
+    service = get_rag_service()
     with QUERY_DURATION.time():
         answer = await run_in_threadpool(
             service.answer,

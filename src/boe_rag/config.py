@@ -87,6 +87,7 @@ class Settings(BaseSettings):
 
     enable_metrics: bool = True
     max_ingestion_workers: int = 2
+    max_ingest_range_days: int = 31
 
     @field_validator("data_dir", "config_dir", "model_cache_dir", mode="before")
     @classmethod
