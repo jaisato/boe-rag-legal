@@ -9,10 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from rapidfuzz.fuzz import token_set_ratio
-
 from boe_rag.models import Chunk
 from boe_rag.repository import DocumentRepository
+from boe_rag.reranker import token_set_ratio
 from boe_rag.utils import clean_text, json_dump, jsonl_write, normalized_key, sha256_text
 
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")

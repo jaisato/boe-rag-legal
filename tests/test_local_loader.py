@@ -92,8 +92,8 @@ def test_load_rejects_parent_dir_swapped_for_symlink_after_discovery(tmp_path: P
 
 
 def test_load_pdf_and_docx_inside_allowed_root(tmp_path: Path) -> None:
-    import fitz
-    from docx import Document as DocxDocument
+    fitz = pytest.importorskip("fitz")
+    DocxDocument = pytest.importorskip("docx").Document
 
     root = tmp_path / "data"
     root.mkdir()

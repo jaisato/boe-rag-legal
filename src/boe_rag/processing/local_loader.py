@@ -10,10 +10,6 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-import fitz
-from bs4 import BeautifulSoup
-from docx import Document as DocxDocument
-
 from boe_rag.config import Settings
 from boe_rag.models import LegalDocument, LegalSection
 from boe_rag.processing.ocr import OCRBackend, build_ocr_backend
@@ -174,6 +170,8 @@ class LocalDocumentLoader:
         )
 
     def _load_pdf(self, source: Path, doc_id: str) -> tuple[list[LegalSection], bool]:
+        import fitz
+
         sections: list[LegalSection] = []
         ocr_used = False
         with fitz.open(source) as pdf:
@@ -200,6 +198,8 @@ class LocalDocumentLoader:
         return sections, ocr_used
 
     def _load_docx(self, source: Path, doc_id: str) -> list[LegalSection]:
+        from docx import Document as DocxDocument
+
         document = DocxDocument(source)
         sections: list[LegalSection] = []
         current_title = "Documento"
@@ -229,6 +229,8 @@ class LocalDocumentLoader:
         return sections
 
     def _load_markup(self, source: Path, path: Path, doc_id: str) -> list[LegalSection]:
+        from bs4 import BeautifulSoup
+
         content = source.read_text(encoding="utf-8", errors="replace")
         parser = "xml" if path.suffix.lower() == ".xml" else "html.parser"
         soup = BeautifulSoup(content, parser)
