@@ -124,3 +124,48 @@ def test_validate_url_rejects_other_port_and_downgrade(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="non-BOE host"):
             client._validate_url(bad)
     client.close()
+
+
+def _status_client(tmp_path: Path, status_code: int, retries: int = 3):
+    import httpx
+
+    from boe_rag.config import Settings
+
+    settings = Settings(
+        data_dir=tmp_path, boe_max_retries=retries, boe_request_interval_seconds=0
+    )
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(status_code)
+
+    client = BoeClient(settings)
+    client._client._transport = httpx.MockTransport(handler)
+    client._client._mounts = {}  # ignore proxy mounts from the environment
+    return client, calls
+
+
+def test_final_client_error_is_not_retried(tmp_path: Path, monkeypatch) -> None:
+    from boe_rag.sources.boe_client import BoeRequestError
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    client, calls = _status_client(tmp_path, 404)
+    with pytest.raises(BoeRequestError) as excinfo:
+        client._request("/datosabiertos/x", accept="application/xml")
+    assert excinfo.value.status_code == 404
+    assert len(calls) == 1
+    client.close()
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_transient_errors_are_retried(tmp_path: Path, monkeypatch, status_code: int) -> None:
+    from boe_rag.sources.boe_client import BoeRequestError
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    client, calls = _status_client(tmp_path, status_code)
+    with pytest.raises(BoeRequestError) as excinfo:
+        client._request("/datosabiertos/x", accept="application/xml")
+    assert excinfo.value.status_code == status_code
+    assert len(calls) == 3
+    client.close()
