@@ -91,6 +91,6 @@ def test_range_ingest_rejects_excessive_date_window(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post(
             "/api/v1/ingest/range",
-            json={"from_date": "2025-01-01", "to_date": "2025-02-15"},
+            json={"from_date": "2025-01-01", "to_date": "2025-01-08"},
         )
     assert response.status_code == 422

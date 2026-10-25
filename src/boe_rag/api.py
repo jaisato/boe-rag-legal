@@ -79,7 +79,7 @@ class RangeIngestRequest(BaseModel):
             raise ValueError("from_date and to_date must use YYYY-MM-DD or YYYYMMDD")
         if start > end:
             raise ValueError("from_date cannot be after to_date")
-        if (end - start).days > settings.max_ingest_range_days:
+        if (end - start).days + 1 > settings.max_ingest_range_days:
             raise ValueError(
                 f"Date range cannot exceed {settings.max_ingest_range_days} days"
             )
