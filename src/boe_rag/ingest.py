@@ -13,7 +13,7 @@ from boe_rag.parsers.boe_original import parse_original_document
 from boe_rag.parsers.catalog import catalog_total, parse_catalog_items
 from boe_rag.processing.local_loader import LocalDocumentLoader
 from boe_rag.runtime import Runtime
-from boe_rag.sources.boe_client import BoeClient
+from boe_rag.sources.boe_client import BoeClient, BoeRequestError
 from boe_rag.utils import batched, parse_iso_date, sha256_text
 
 logger = logging.getLogger(__name__)
@@ -222,14 +222,34 @@ class IngestionService:
         results: list[IngestionResult] = []
         current = start
         while current <= end:
-            results.extend(
-                self.ingest_day(
-                    current.isoformat(),
-                    sections=sections,
-                    force=force,
-                    max_items=max_items_per_day,
+            day = current.isoformat()
+            try:
+                results.extend(
+                    self.ingest_day(
+                        day,
+                        sections=sections,
+                        force=force,
+                        max_items=max_items_per_day,
+                    )
                 )
-            )
+            except Exception as exc:
+                # One missing/failed sumario must not discard the days already
+                # ingested: report it as a row and continue with the range.
+                if isinstance(exc, BoeRequestError) and exc.status_code == 404:
+                    results.append(
+                        IngestionResult(
+                            document_id=f"sumario-{day}",
+                            status="skipped",
+                            message="No hay sumario del BOE publicado para esta fecha.",
+                        )
+                    )
+                else:
+                    logger.exception("Failed to ingest BOE sumario for %s", day)
+                    results.append(
+                        IngestionResult(
+                            document_id=f"sumario-{day}", status="failed", message=str(exc)
+                        )
+                    )
             current += timedelta(days=1)
         return results
 

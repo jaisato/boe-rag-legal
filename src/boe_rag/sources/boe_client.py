@@ -19,6 +19,16 @@ from boe_rag.utils import date_to_boe, parse_iso_date, sha256_text
 logger = logging.getLogger(__name__)
 # e.g. BOE-A-2015-10565; rejects "/", "..", "?" and other URL path injection.
 _BOE_ID_RE = re.compile(r"BOE-[A-Z]-\d{4}-\d{1,6}")
+# 4xx answers that can succeed on a later attempt; any other 4xx is final.
+_RETRYABLE_CLIENT_STATUSES = {408, 425, 429}
+
+
+class BoeRequestError(RuntimeError):
+    """A BOE request failed; ``status_code`` holds the last HTTP status, if any."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class BoeClient:
@@ -140,6 +150,12 @@ class BoeClient:
                 last_error = exc
                 if attempt >= self.settings.boe_max_retries:
                     break
+                if isinstance(exc, httpx.HTTPStatusError):
+                    code = exc.response.status_code
+                    # A 404 (e.g. no sumario on a Sunday) or 403 will not change on
+                    # retry: fail fast instead of sleeping through the backoff.
+                    if 400 <= code < 500 and code not in _RETRYABLE_CLIENT_STATUSES:
+                        break
                 delay = min(8.0, (2 ** (attempt - 1)) + random.random())
                 logger.warning(
                     "BOE request failed (%s/%s), retrying in %.1fs: %s",
@@ -149,7 +165,14 @@ class BoeClient:
                     exc,
                 )
                 time.sleep(delay)
-        raise RuntimeError(f"BOE request failed for {absolute}: {last_error}") from last_error
+        status_code = (
+            last_error.response.status_code
+            if isinstance(last_error, httpx.HTTPStatusError)
+            else None
+        )
+        raise BoeRequestError(
+            f"BOE request failed for {absolute}: {last_error}", status_code=status_code
+        ) from last_error
 
     @staticmethod
     def _catalog_query(value: str) -> str:

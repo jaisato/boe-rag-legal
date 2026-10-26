@@ -3,7 +3,7 @@ from pathlib import Path
 from boe_rag.config import Settings
 from boe_rag.dataset import DatasetBuilder, validate_dataset
 from boe_rag.ingest import IngestionService
-from boe_rag.models import LegalDocument, LegalSection
+from boe_rag.models import IngestionResult, LegalDocument, LegalSection
 from boe_rag.runtime import Runtime
 
 
@@ -59,3 +59,32 @@ def test_ingestion_is_idempotent_and_builds_valid_dataset(tmp_path: Path) -> Non
     assert validation["ok"] is True
     assert (output / "corpus.jsonl").exists()
     assert (output / "rag_sft_train.jsonl").exists()
+
+
+def test_range_ingest_keeps_going_when_a_day_has_no_sumario(tmp_path: Path) -> None:
+    from boe_rag.sources.boe_client import BoeRequestError
+
+    runtime = runtime_for(tmp_path)
+    service = IngestionService(runtime)
+    calls: list[str] = []
+
+    def fake_day(value: str, **_: object):
+        calls.append(value)
+        if value == "2024-01-07":
+            raise BoeRequestError("not found", status_code=404)
+        if value == "2024-01-08":
+            raise BoeRequestError("server error", status_code=500)
+        return [IngestionResult(document_id=f"doc-{value}", status="indexed", chunks=1)]
+
+    service.ingest_day = fake_day  # type: ignore[method-assign]
+    results = service.ingest_range("2024-01-06", "2024-01-09")
+    service.close()
+
+    assert calls == ["2024-01-06", "2024-01-07", "2024-01-08", "2024-01-09"]
+    by_id = {row.document_id: row.status for row in results}
+    assert by_id == {
+        "doc-2024-01-06": "indexed",
+        "sumario-2024-01-07": "skipped",
+        "sumario-2024-01-08": "failed",
+        "doc-2024-01-09": "indexed",
+    }
