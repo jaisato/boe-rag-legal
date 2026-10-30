@@ -5,10 +5,15 @@ La especificación interactiva está en `/docs` y el esquema OpenAPI en `/openap
 ## Autenticación
 
 ```http
-X-API-Key: <API_KEY o ADMIN_API_KEY>
+X-API-Key: <API_KEY>         # endpoints de consulta
+X-API-Key: <ADMIN_API_KEY>   # endpoints de ingesta (/api/v1/ingest/*)
 ```
 
-Con variables vacías la autenticación se desactiva, únicamente apropiado para localhost.
+Son dos claves distintas y la de consulta no sirve para la ingesta. Con `API_KEY` definida y
+`ADMIN_API_KEY` vacía, los endpoints de ingesta responden `503 ADMIN_API_KEY must be configured`;
+en producción (`APP_ENV=production`) las dos son obligatorias y, sin ellas, la API responde 503 en
+vez de quedarse abierta. Con las dos variables vacías fuera de producción la autenticación se
+desactiva, únicamente apropiado para localhost.
 
 ## Salud
 

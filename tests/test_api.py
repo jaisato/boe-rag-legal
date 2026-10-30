@@ -66,12 +66,24 @@ def test_read_only_api_key_cannot_escalate_to_admin(monkeypatch) -> None:
     monkeypatch.setattr(api.settings, "api_key", "read-only-secret")
     monkeypatch.setattr(api.settings, "admin_api_key", "")
     with TestClient(app) as client:
+        # Sin ADMIN_API_KEY la ingesta queda cerrada (503), también para la clave de lectura
         response = client.post(
             "/api/v1/ingest/day",
             json={"date": "2025-01-02"},
             headers={"X-API-Key": "read-only-secret"},
         )
     assert response.status_code == 503
+
+    # Con las dos claves definidas, ni la de lectura ni la cabecera ausente abren la
+    # ingesta (401); solo la de administración pasa la dependencia.
+    monkeypatch.setattr(api.settings, "admin_api_key", "admin-secret")
+    with TestClient(app) as client:
+        for headers in ({"X-API-Key": "read-only-secret"}, {}):
+            response = client.post(
+                "/api/v1/ingest/day", json={"date": "2025-01-02"}, headers=headers
+            )
+            assert response.status_code == 401
+    assert api.require_admin_key("admin-secret") is None
 
 
 def test_require_api_key_fails_closed_in_production_when_unset(monkeypatch) -> None:
