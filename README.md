@@ -524,7 +524,10 @@ contexto, citas, separación entre texto oficial y consolidado, y aviso jurídic
 ## API REST
 
 La autenticación es opcional en desarrollo. Si defines `API_KEY`, los endpoints de
-consulta exigen `X-API-Key`. `ADMIN_API_KEY` puede ser diferente para la ingesta.
+consulta exigen `X-API-Key` y la ingesta (`/api/v1/ingest/*`) pasa a exigir una
+`ADMIN_API_KEY` distinta: la clave de consulta no vale para ingerir y, mientras
+`ADMIN_API_KEY` esté vacía, esos endpoints responden 503. En producción
+(`APP_ENV=production`) las dos claves son obligatorias.
 
 ### Buscar fragmentos
 
@@ -782,7 +785,7 @@ make lint                  Ruff + MyPy
 | `BOE_REQUEST_INTERVAL_SECONDS` | `0.35` | Pausa local entre peticiones |
 | `BOE_CONSOLIDATED_CACHE_TTL_SECONDS` | `21600` | Refresco máximo del consolidado |
 | `API_KEY` | vacío | Clave de consulta opcional |
-| `ADMIN_API_KEY` | vacío | Clave de ingesta opcional |
+| `ADMIN_API_KEY` | vacío | Clave de ingesta; obligatoria si hay `API_KEY` o en producción |
 
 Consulta `.env.example` para la lista completa.
 
