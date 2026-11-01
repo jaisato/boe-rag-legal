@@ -40,3 +40,95 @@ def test_extractive_rag_returns_citations(tmp_path: Path) -> None:
     assert answer.citations[0].article_number == "14"
     assert "[1]" in answer.answer
     assert answer.model == "extractive/no-llm"
+
+
+def _runtime_with_doc(tmp_path: Path, **overrides) -> Runtime:
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        config_dir=Path(__file__).parents[1] / "configs",
+        model_cache_dir=tmp_path / "models",
+        vector_backend="memory",
+        embedding_provider="hash",
+        embedding_dimension=256,
+        llm_provider="none",
+        ocr_backend="off",
+        min_chunk_words=3,
+        **overrides,
+    )
+    runtime = Runtime.build(settings)
+    doc = LegalDocument(
+        id="BOE-A-1978-31229",
+        source="boe_consolidated",
+        title="Constitución Española",
+        sections=[
+            LegalSection(
+                id="a14",
+                title="Artículo 14.",
+                article_number="14",
+                text="Los españoles son iguales ante la ley, sin que pueda prevalecer discriminación.",
+            )
+        ],
+    )
+    assert IngestionService(runtime).index_document(doc).status == "indexed"
+    return runtime
+
+
+class _FailingGenerator:
+    model_name = "fake/llm"
+
+    def __init__(self, exc: Exception | None = None, answer: str = "") -> None:
+        self.exc, self.answer = exc, answer
+
+    def generate(self, system: str, user: str) -> str:
+        if self.exc is not None:
+            raise self.exc
+        return self.answer
+
+
+def test_llm_failure_falls_back_to_extractive_answer(tmp_path: Path) -> None:
+    import httpx
+
+    runtime = _runtime_with_doc(tmp_path)
+    for generator in (
+        _FailingGenerator(httpx.ConnectError("ollama caído")),
+        _FailingGenerator(answer="   "),
+    ):
+        answer = RAGService(runtime, generator=generator).answer("¿Qué dice el artículo 14?")
+        assert answer.model == "extractive/fallback"
+        assert "[1]" in answer.answer and answer.citations
+        assert "no está disponible" in answer.warning
+
+
+def test_llm_failure_propagates_when_fallback_disabled(tmp_path: Path) -> None:
+    import httpx
+    import pytest
+
+    runtime = _runtime_with_doc(tmp_path, llm_fallback_extractive=False)
+    service = RAGService(runtime, generator=_FailingGenerator(httpx.ReadTimeout("timeout")))
+    with pytest.raises(httpx.ReadTimeout):
+        service.answer("¿Qué dice el artículo 14?")
+
+
+def test_null_llm_content_is_not_the_string_none(monkeypatch) -> None:
+    import httpx
+    import pytest
+
+    from boe_rag.llm import LLMResponseError, OllamaGenerator, OpenAICompatibleGenerator
+
+    settings = Settings(llm_provider="openai_compatible", llm_base_url="http://llm.test")
+    bodies = {
+        "/v1/chat/completions": {"choices": [{"message": {"role": "assistant", "content": None}}]},
+        "/api/chat": {"message": None},
+    }
+
+    def fake_post(url, **_kwargs):
+        path = httpx.URL(url).path
+        return httpx.Response(200, json=bodies[path], request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert OpenAICompatibleGenerator(settings).generate("s", "u") == ""
+    with pytest.raises(LLMResponseError):
+        OllamaGenerator(settings).generate("s", "u")
+    bodies["/v1/chat/completions"] = {"choices": []}
+    with pytest.raises(LLMResponseError):
+        OpenAICompatibleGenerator(settings).generate("s", "u")

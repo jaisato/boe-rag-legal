@@ -8,6 +8,23 @@ import httpx
 from boe_rag.config import Settings
 
 
+class LLMResponseError(RuntimeError):
+    """The LLM backend answered, but not with a usable chat completion."""
+
+
+def _content(message: Any) -> str:
+    # `content` puede venir a null (p. ej. respuestas con tool_calls o rechazos):
+    # str(None) devolvía literalmente "None" como respuesta jurídica.
+    if not isinstance(message, dict):
+        raise LLMResponseError("LLM response has no message object")
+    content = message.get("content")
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise LLMResponseError("LLM message content is not text")
+    return content.strip()
+
+
 class ChatGenerator(ABC):
     @property
     @abstractmethod
@@ -43,7 +60,9 @@ class OllamaGenerator(ChatGenerator):
         )
         response.raise_for_status()
         payload = response.json()
-        return str(payload.get("message", {}).get("content", "")).strip()
+        if not isinstance(payload, dict):
+            raise LLMResponseError("Unexpected Ollama response")
+        return _content(payload.get("message"))
 
 
 class OpenAICompatibleGenerator(ChatGenerator):
@@ -72,8 +91,11 @@ class OpenAICompatibleGenerator(ChatGenerator):
             },
         )
         response.raise_for_status()
-        payload: dict[str, Any] = response.json()
-        return str(payload["choices"][0]["message"]["content"]).strip()
+        payload = response.json()
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise LLMResponseError("Unexpected OpenAI-compatible response: no choices")
+        return _content(choices[0].get("message"))
 
 
 def build_generator(settings: Settings) -> ChatGenerator | None:

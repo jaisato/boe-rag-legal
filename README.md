@@ -159,6 +159,10 @@ make query Q='Resume los requisitos del procedimiento administrativo común'
 
 `LLM_PROVIDER=none` es el valor predeterminado y devuelve una respuesta extractiva con
 citas. Esto permite validar recuperación y trazabilidad antes de introducir generación.
+Con un LLM configurado, si este falla (caído, timeout, error HTTP, respuesta vacía o mal
+formada) `/api/v1/query` devuelve igualmente la respuesta extractiva con
+`model: "extractive/fallback"` y un aviso en `warning`; `LLM_FALLBACK_EXTRACTIVE=false`
+devuelve el error en su lugar.
 
 ## GPU NVIDIA en WSL2
 
