@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import logging
 import re
 import time
 
-from boe_rag.llm import ChatGenerator, build_generator
+import httpx
+
+from boe_rag.llm import ChatGenerator, LLMResponseError, build_generator
 from boe_rag.models import Citation, RAGAnswer, SearchFilters, SearchHit
 from boe_rag.reranker import HybridReranker
 from boe_rag.runtime import Runtime
 from boe_rag.utils import clean_text
 
+logger = logging.getLogger(__name__)
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+FALLBACK_NOTICE = (
+    "El modelo de lenguaje no está disponible o no devolvió respuesta: "
+    "se muestran extractos literales de las fuentes recuperadas."
+)
 
 
 class RAGService:
@@ -121,21 +129,14 @@ class RAGService:
         hits = self.search(query, top_k=top_k, filters=filters)
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
         generation_start = time.perf_counter()
+        extra: dict[str, str] = {}
         if self.generator is None:
             answer = self._extractive_answer(hits)
             model = "extractive/no-llm"
         else:
-            user_prompt = (
-                f"Pregunta:\n{query}\n\n"
-                f"Contexto recuperado:\n{self._context(hits)}\n\n"
-                "Redacta una respuesta jurídica documental precisa y cita con [n]."
-            )
-            answer = self.generator.generate(self._system_prompt(), user_prompt)
-            model = self.generator.model_name
-            if answer and not re.search(r"\[\d+\]", answer) and hits:
-                answer += "\n\nFuentes recuperadas: " + ", ".join(
-                    f"[{index}]" for index in range(1, len(hits) + 1)
-                )
+            answer, model = self._generate(self.generator, query, hits)
+            if model == "extractive/fallback":
+                extra["warning"] = f"{FALLBACK_NOTICE} {RAGAnswer.model_fields['warning'].default}"
         generation_ms = (time.perf_counter() - generation_start) * 1000
         return RAGAnswer(
             query=query,
@@ -144,4 +145,35 @@ class RAGService:
             retrieval_ms=round(retrieval_ms, 2),
             generation_ms=round(generation_ms, 2),
             model=model,
+            **extra,
         )
+
+    def _generate(
+        self, generator: ChatGenerator, query: str, hits: list[SearchHit]
+    ) -> tuple[str, str]:
+        user_prompt = (
+            f"Pregunta:\n{query}\n\n"
+            f"Contexto recuperado:\n{self._context(hits)}\n\n"
+            "Redacta una respuesta jurídica documental precisa y cita con [n]."
+        )
+        try:
+            answer = generator.generate(self._system_prompt(), user_prompt)
+        except (httpx.HTTPError, LLMResponseError, ValueError) as exc:
+            # ValueError cubre un cuerpo que no es JSON (json.JSONDecodeError).
+            # Antes cualquiera de estos fallos era un 500 en /query aunque la
+            # recuperación hubiera funcionado.
+            if not self.settings.llm_fallback_extractive:
+                raise
+            logger.warning(
+                "LLM generation failed (%s); falling back to extractive answer",
+                type(exc).__name__,
+            )
+            return self._extractive_answer(hits), "extractive/fallback"
+        if not answer.strip() and self.settings.llm_fallback_extractive:
+            logger.warning("LLM returned an empty answer; falling back to extractive answer")
+            return self._extractive_answer(hits), "extractive/fallback"
+        if answer and not re.search(r"\[\d+\]", answer) and hits:
+            answer += "\n\nFuentes recuperadas: " + ", ".join(
+                f"[{index}]" for index in range(1, len(hits) + 1)
+            )
+        return answer, generator.model_name

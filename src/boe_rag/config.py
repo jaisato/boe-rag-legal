@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     llm_timeout: float = 180.0
     llm_temperature: float = 0.1
     llm_max_context_chars: int = 24000
+    # Si el LLM falla (caído, timeout, 5xx, respuesta vacía o mal formada) se
+    # responde con el extracto literal en vez de un 500. False = propagar el error.
+    llm_fallback_extractive: bool = True
 
     ocr_backend: Literal["auto", "off", "tesseract", "paddle"] = "auto"
     ocr_languages: str = "spa+eng"
