@@ -132,3 +132,35 @@ def test_null_llm_content_is_not_the_string_none(monkeypatch) -> None:
     bodies["/v1/chat/completions"] = {"choices": []}
     with pytest.raises(LLMResponseError):
         OpenAICompatibleGenerator(settings).generate("s", "u")
+
+
+def test_empty_llm_answer_is_an_error_when_fallback_disabled(tmp_path: Path) -> None:
+    import pytest
+
+    from boe_rag.llm import LLMResponseError
+
+    runtime = _runtime_with_doc(tmp_path, llm_fallback_extractive=False)
+    for empty in ("", "  \n "):
+        service = RAGService(runtime, generator=_FailingGenerator(answer=empty))
+        with pytest.raises(LLMResponseError):
+            service.answer("¿Qué dice el artículo 14?")
+
+
+def test_query_with_empty_llm_answer_returns_the_generic_error(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from boe_rag import api
+
+    runtime = _runtime_with_doc(tmp_path, llm_fallback_extractive=False)
+    service = RAGService(runtime, generator=_FailingGenerator(answer=""))
+    monkeypatch.setattr(api, "get_rag_service", lambda: service)
+    monkeypatch.setattr(api.settings, "app_env", "production")
+    monkeypatch.setattr(api.settings, "api_key", "read-only-secret")
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/api/v1/query",
+            json={"query": "¿Qué dice el artículo 14?"},
+            headers={"X-API-Key": "read-only-secret"},
+        )
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
