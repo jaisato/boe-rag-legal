@@ -169,7 +169,12 @@ class RAGService:
                 type(exc).__name__,
             )
             return self._extractive_answer(hits), "extractive/fallback"
-        if not answer.strip() and self.settings.llm_fallback_extractive:
+        if not answer.strip():
+            if not self.settings.llm_fallback_extractive:
+                # Sin respaldo, una respuesta vacía (o un content nulo) es un fallo
+                # del LLM, no una respuesta jurídica en blanco: la API responde con
+                # su error genérico, como ante una respuesta mal formada.
+                raise LLMResponseError("LLM returned an empty answer")
             logger.warning("LLM returned an empty answer; falling back to extractive answer")
             return self._extractive_answer(hits), "extractive/fallback"
         if answer and not re.search(r"\[\d+\]", answer) and hits:
