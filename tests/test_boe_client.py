@@ -169,3 +169,55 @@ def test_transient_errors_are_retried(tmp_path: Path, monkeypatch, status_code: 
     assert excinfo.value.status_code == status_code
     assert len(calls) == 3
     client.close()
+
+
+def test_cache_writes_use_a_private_temporary_file(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    import httpx
+
+    from boe_rag.config import Settings
+
+    settings = Settings(data_dir=tmp_path, boe_max_retries=1, boe_request_interval_seconds=0)
+    client = BoeClient(settings)
+    client._client._transport = httpx.MockTransport(lambda r: httpx.Response(200, content=b"<x/>"))
+    client._client._mounts = {}
+    cache = client._cache_path("sumarios", "20240102", ".xml")
+    renamed: list[str] = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        renamed.append(str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    for _ in range(2):
+        client._request("/datosabiertos/x", accept="application/xml", cache_path=cache, force=True)
+    client.close()
+    # Antes, siempre "<cache>.tmp": dos trabajos concurrentes compartían el temporal.
+    assert len(renamed) == 2 and renamed[0] != renamed[1]
+    assert cache.read_bytes() == b"<x/>"
+    assert sorted(p.name for p in cache.parent.iterdir()) == ["20240102.xml"]
+
+
+def test_failed_cache_write_leaves_no_temporary_file(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    import httpx
+
+    from boe_rag.config import Settings
+
+    settings = Settings(data_dir=tmp_path, boe_max_retries=1, boe_request_interval_seconds=0)
+    client = BoeClient(settings)
+    client._client._transport = httpx.MockTransport(lambda r: httpx.Response(200, content=b"<x/>"))
+    client._client._mounts = {}
+    cache = client._cache_path("sumarios", "20240103", ".xml")
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(RuntimeError, match="BOE request failed"):
+        client._request("/datosabiertos/x", accept="application/xml", cache_path=cache)
+    client.close()
+    assert list(cache.parent.iterdir()) == []

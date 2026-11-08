@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import random
 import re
+import tempfile
 import threading
 import time
 from datetime import date
@@ -116,6 +118,28 @@ class BoeClient:
         age = max(0.0, time.time() - path.stat().st_mtime)
         return age <= ttl_seconds
 
+    @staticmethod
+    def _write_cache(cache_path: Path, content: bytes) -> None:
+        """Atomic cache write through a temporary file unique to this write.
+
+        The temporary name used to be fixed (``<cache>.tmp``): two ingestion jobs
+        fetching the same sumario at once (MAX_INGESTION_WORKERS > 1, a day job
+        overlapping a range job) wrote to the same file, and one could rename the
+        other's half-written file into place. Past sumarios are cached with no
+        TTL, so a truncated XML stayed there and broke that day until a forced
+        re-download.
+        """
+        fd, temp_name = tempfile.mkstemp(
+            dir=cache_path.parent, prefix=f".{cache_path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+            os.replace(temp_name, cache_path)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
+
     def _request(
         self,
         url: str,
@@ -142,9 +166,7 @@ class BoeClient:
                 response.raise_for_status()
                 content = response.content
                 if cache_path:
-                    temp = cache_path.with_suffix(cache_path.suffix + ".tmp")
-                    temp.write_bytes(content)
-                    temp.replace(cache_path)
+                    self._write_cache(cache_path, content)
                 return content
             except (httpx.HTTPError, OSError) as exc:
                 last_error = exc
