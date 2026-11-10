@@ -79,7 +79,8 @@ class RAGService:
             return path.read_text(encoding="utf-8")
         return "Responde sólo con el contexto y cita cada afirmación con [n]."
 
-    def _context(self, hits: list[SearchHit]) -> str:
+    def _context(self, hits: list[SearchHit]) -> tuple[str, int]:
+        """Contexto para el LLM y cuántos de los primeros `hits` caben en él."""
         blocks: list[str] = []
         used = 0
         for index, hit in enumerate(hits, start=1):
@@ -101,7 +102,7 @@ class RAGService:
                 break
             blocks.append(block)
             used += len(block)
-        return "\n---\n".join(blocks)
+        return "\n---\n".join(blocks), len(blocks)
 
     def _extractive_answer(self, hits: list[SearchHit]) -> str:
         if not hits:
@@ -130,18 +131,22 @@ class RAGService:
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
         generation_start = time.perf_counter()
         extra: dict[str, str] = {}
+        cited = hits
         if self.generator is None:
             answer = self._extractive_answer(hits)
             model = "extractive/no-llm"
         else:
-            answer, model = self._generate(self.generator, query, hits)
+            answer, model, used = self._generate(self.generator, query, hits)
+            # Solo se citan los fragmentos que el LLM ha visto: con
+            # LLM_MAX_CONTEXT_CHARS lleno, los demás no estaban en el prompt.
+            cited = hits[:used]
             if model == "extractive/fallback":
                 extra["warning"] = f"{FALLBACK_NOTICE} {RAGAnswer.model_fields['warning'].default}"
         generation_ms = (time.perf_counter() - generation_start) * 1000
         return RAGAnswer(
             query=query,
             answer=answer,
-            citations=self._citations(hits),
+            citations=self._citations(cited),
             retrieval_ms=round(retrieval_ms, 2),
             generation_ms=round(generation_ms, 2),
             model=model,
@@ -150,10 +155,19 @@ class RAGService:
 
     def _generate(
         self, generator: ChatGenerator, query: str, hits: list[SearchHit]
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, int]:
+        """(respuesta, modelo, nº de fragmentos en los que se apoya la respuesta).
+
+        El contexto se corta en LLM_MAX_CONTEXT_CHARS: con top_k altos (hasta 30
+        en /query) o fragmentos largos, solo los primeros caben en el prompt.
+        Antes las citas -y el "Fuentes recuperadas: [1]...[n]" añadido cuando el
+        LLM no citaba- listaban también los fragmentos que el modelo no había
+        visto, presentándolos como respaldo de la respuesta.
+        """
+        context, used = self._context(hits)
         user_prompt = (
             f"Pregunta:\n{query}\n\n"
-            f"Contexto recuperado:\n{self._context(hits)}\n\n"
+            f"Contexto recuperado:\n{context}\n\n"
             "Redacta una respuesta jurídica documental precisa y cita con [n]."
         )
         try:
@@ -168,7 +182,7 @@ class RAGService:
                 "LLM generation failed (%s); falling back to extractive answer",
                 type(exc).__name__,
             )
-            return self._extractive_answer(hits), "extractive/fallback"
+            return self._extractive_answer(hits), "extractive/fallback", len(hits)
         if not answer.strip():
             if not self.settings.llm_fallback_extractive:
                 # Sin respaldo, una respuesta vacía (o un content nulo) es un fallo
@@ -176,9 +190,9 @@ class RAGService:
                 # su error genérico, como ante una respuesta mal formada.
                 raise LLMResponseError("LLM returned an empty answer")
             logger.warning("LLM returned an empty answer; falling back to extractive answer")
-            return self._extractive_answer(hits), "extractive/fallback"
-        if answer and not re.search(r"\[\d+\]", answer) and hits:
+            return self._extractive_answer(hits), "extractive/fallback", len(hits)
+        if answer and not re.search(r"\[\d+\]", answer) and used:
             answer += "\n\nFuentes recuperadas: " + ", ".join(
-                f"[{index}]" for index in range(1, len(hits) + 1)
+                f"[{index}]" for index in range(1, used + 1)
             )
-        return answer, generator.model_name
+        return answer, generator.model_name, used

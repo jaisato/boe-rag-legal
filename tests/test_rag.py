@@ -164,3 +164,39 @@ def test_query_with_empty_llm_answer_returns_the_generic_error(tmp_path: Path, m
         )
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error"}
+
+
+def test_citations_only_list_fragments_that_fit_in_the_llm_context(tmp_path: Path) -> None:
+    runtime = _runtime_with_doc(tmp_path, llm_max_context_chars=600)
+    for n in (15, 16, 17):
+        doc = LegalDocument(
+            id=f"BOE-A-1978-3123{n}",
+            source="boe_consolidated",
+            title=f"Norma {n}",
+            sections=[
+                LegalSection(
+                    id=f"a{n}",
+                    title=f"Artículo {n}.",
+                    article_number=str(n),
+                    text=f"El artículo {n} regula la igualdad ante la ley de los españoles. " * 3,
+                )
+            ],
+        )
+        assert IngestionService(runtime).index_document(doc).status == "indexed"
+
+    class _Capturing:
+        model_name = "fake/llm"
+        prompt = ""
+
+        def generate(self, system: str, user: str) -> str:
+            type(self).prompt = user
+            return "Los españoles son iguales ante la ley."
+
+    service = RAGService(runtime, generator=_Capturing())
+    answer = service.answer("igualdad ante la ley artículo", top_k=4)
+    blocks_in_prompt = _Capturing.prompt.count("Identificador: ")
+    # Con LLM_MAX_CONTEXT_CHARS=600 solo cabe un bloque: antes se citaban los 4
+    # fragmentos recuperados y se añadía "Fuentes recuperadas: [1], [2], [3], [4]".
+    assert blocks_in_prompt == 1
+    assert len(answer.citations) == blocks_in_prompt
+    assert answer.answer.endswith("Fuentes recuperadas: [1]")
