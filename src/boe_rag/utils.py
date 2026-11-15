@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import unicodedata
 import uuid
 from collections.abc import Iterable
@@ -42,13 +44,30 @@ def stable_uuid(namespace: str, value: str) -> str:
     return str(uuid.uuid5(uuid.uuid5(uuid.NAMESPACE_URL, namespace), value))
 
 
-def json_dump(path: Path, data: Any) -> None:
+def atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Replace ``path`` atomically through a temporary file unique to this write.
+
+    A fixed temporary name (``<path>.tmp``) is shared by every writer of the
+    same path: two ingestion jobs indexing the same document at once
+    (MAX_INGESTION_WORKERS > 1, a day job overlapping a range job) truncated and
+    wrote the same temporary file, one could rename the other's half-written
+    file into place, and the second rename failed with FileNotFoundError, so the
+    document was reported as failed. The temporary file is removed on failure.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
-    )
-    temp.replace(path)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.replace(temp_name, path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+
+def json_dump(path: Path, data: Any) -> None:
+    text = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def jsonl_write(path: Path, rows: Iterable[dict[str, Any]]) -> int:

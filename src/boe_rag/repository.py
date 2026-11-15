@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from boe_rag.models import Chunk, LegalDocument
-from boe_rag.utils import json_dump
+from boe_rag.utils import atomic_write_bytes, json_dump
 
 
 class DocumentRepository:
@@ -32,11 +32,8 @@ class DocumentRepository:
 
     def save_chunks(self, document_id: str, chunks: list[Chunk]) -> Path:
         path = self.chunks_path(document_id)
-        temp = path.with_suffix(".jsonl.tmp")
-        with temp.open("w", encoding="utf-8") as handle:
-            for chunk in chunks:
-                handle.write(chunk.model_dump_json() + "\n")
-        temp.replace(path)
+        payload = "".join(chunk.model_dump_json() + "\n" for chunk in chunks)
+        atomic_write_bytes(path, payload.encode("utf-8"))
         return path
 
     def iter_documents(self) -> Iterator[LegalDocument]:

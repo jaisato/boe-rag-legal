@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import re
-import tempfile
 import threading
 import time
 from datetime import date
@@ -16,7 +14,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from boe_rag.config import Settings
-from boe_rag.utils import date_to_boe, parse_iso_date, sha256_text
+from boe_rag.utils import atomic_write_bytes, date_to_boe, parse_iso_date, sha256_text
 
 logger = logging.getLogger(__name__)
 # e.g. BOE-A-2015-10565; rejects "/", "..", "?" and other URL path injection.
@@ -129,16 +127,7 @@ class BoeClient:
         TTL, so a truncated XML stayed there and broke that day until a forced
         re-download.
         """
-        fd, temp_name = tempfile.mkstemp(
-            dir=cache_path.parent, prefix=f".{cache_path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(content)
-            os.replace(temp_name, cache_path)
-        except BaseException:
-            Path(temp_name).unlink(missing_ok=True)
-            raise
+        atomic_write_bytes(cache_path, content)
 
     def _request(
         self,
