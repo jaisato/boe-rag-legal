@@ -141,3 +141,17 @@ def test_failed_repository_write_leaves_no_temporary_file(tmp_path: Path, monkey
         repository.save_chunks(doc.id, chunks)
     assert list(repository.documents_dir.iterdir()) == []
     assert list(repository.chunks_dir.iterdir()) == []
+
+
+def test_repository_count_does_not_parse_every_chunk(tmp_path: Path) -> None:
+    from boe_rag.processing.chunker import LegalChunker
+    from boe_rag.repository import DocumentRepository
+
+    repository = DocumentRepository(tmp_path / "processed")
+    doc = document("BOE-A-TEST-22", "recuentos")
+    chunks = LegalChunker(size_words=80, overlap_words=10, min_words=5).chunk_document(doc)
+    repository.save_document(doc)
+    repository.save_chunks(doc.id, chunks)
+    # Una línea ilegible ya no tumba /health/ready ni /api/v1/stats.
+    (repository.chunks_dir / "truncado.jsonl").write_text('{"id": "x"\n\n', encoding="utf-8")
+    assert repository.count() == {"documents": 1, "chunks": len(chunks) + 1}

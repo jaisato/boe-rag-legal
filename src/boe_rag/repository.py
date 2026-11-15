@@ -58,7 +58,14 @@ class DocumentRepository:
         ]
 
     def count(self) -> dict[str, int]:
+        # /health/ready, /api/v1/stats and `boe-rag health` call this: count the
+        # lines instead of validating every chunk with pydantic (the whole corpus
+        # parsed on every probe, and one unreadable line made readiness fail).
+        chunks = 0
+        for path in self.chunks_dir.glob("*.jsonl"):
+            with path.open("rb") as handle:
+                chunks += sum(1 for line in handle if line.strip())
         return {
             "documents": sum(1 for _ in self.documents_dir.glob("*.json")),
-            "chunks": sum(1 for _ in self.iter_chunks()),
+            "chunks": chunks,
         }
