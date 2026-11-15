@@ -106,3 +106,28 @@ def test_range_ingest_rejects_excessive_date_window(monkeypatch) -> None:
             json={"from_date": "2025-01-01", "to_date": "2025-01-08"},
         )
     assert response.status_code == 422
+
+
+def test_oversized_bodies_are_rejected_before_authentication(monkeypatch) -> None:
+    from boe_rag import api
+
+    monkeypatch.setattr(api.settings, "api_key", "read-only-secret")
+    oversized = b'{"query": "' + b"a" * api.MAX_REQUEST_BODY_BYTES + b'"}'
+    with TestClient(app) as client:
+        # Antes FastAPI leía y guardaba el cuerpo entero aunque no hubiera clave.
+        declared = client.post(
+            "/api/v1/search", content=oversized, headers={"Content-Type": "application/json"}
+        )
+        assert declared.status_code == 413
+
+        def chunked():
+            for start in range(0, len(oversized), 64 * 1024):
+                yield oversized[start : start + 64 * 1024]
+
+        streamed = client.post(
+            "/api/v1/search", content=chunked(), headers={"Content-Type": "application/json"}
+        )
+        assert streamed.status_code == 413
+        # Un cuerpo normal sigue llegando a la autenticación.
+        small = client.post("/api/v1/search", json={"query": "protección de datos"})
+        assert small.status_code == 401

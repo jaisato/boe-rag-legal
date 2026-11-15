@@ -19,6 +19,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field, model_validator
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from boe_rag import __version__
 from boe_rag.config import get_settings
@@ -36,6 +38,9 @@ configure_logging(settings.log_level, json_logs=settings.app_env == "production"
 REQUESTS = Counter("boe_rag_http_requests_total", "HTTP requests", ["endpoint", "status"])
 QUERY_DURATION = Histogram("boe_rag_query_duration_seconds", "RAG query duration")
 INGESTION_JOBS = Counter("boe_rag_ingestion_jobs_total", "Ingestion jobs", ["kind", "status"])
+# La API solo recibe JSON pequeño (consultas de hasta 4000 caracteres, listas de
+# identificadores): 1 MiB deja margen de sobra.
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
 
 class SearchRequest(BaseModel):
@@ -266,6 +271,51 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+class RequestBodyLimitMiddleware:
+    """Reject request bodies above ``max_bytes`` while they are being received.
+
+    FastAPI reads and buffers the whole JSON body before it runs dependencies
+    such as require_api_key, so any client, even without a key, could make the
+    process hold an arbitrarily large body in memory. A declared Content-Length
+    over the limit is answered with 413 before reading anything; a chunked body
+    is cut as soon as the received bytes exceed it.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length", "")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            response = JSONResponse(
+                status_code=413,
+                content={"detail": "Request body too large"},
+            )
+            await response(scope, receive, send)
+            return
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Request body too large",
+                    )
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+# Se añade antes que CORS para que CORS la envuelva y el 413 lleve sus cabeceras.
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

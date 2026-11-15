@@ -15,6 +15,9 @@ en producción (`APP_ENV=production`) las dos son obligatorias y, sin ellas, la 
 vez de quedarse abierta. Con las dos variables vacías fuera de producción la autenticación se
 desactiva, únicamente apropiado para localhost.
 
+Los cuerpos de más de 1 MiB se rechazan con `413` antes de leerlos y antes de comprobar la clave;
+las peticiones de la API son JSON pequeño y ninguna se acerca a ese límite.
+
 ## Salud
 
 ### `GET /health/live`
