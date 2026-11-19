@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import unicodedata
 import uuid
 from collections.abc import Iterable
@@ -53,15 +52,21 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
     wrote the same temporary file, one could rename the other's half-written
     file into place, and the second rename failed with FileNotFoundError, so the
     document was reported as failed. The temporary file is removed on failure.
+
+    The temporary file is created like ``open(path, "w")`` would create it
+    (0o666 minus the umask), not with ``tempfile.mkstemp``: mkstemp always uses
+    0o600, and after the rename every document, chunk file and cached response
+    was readable only by its owner instead of following the umask as before.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
-        os.replace(temp_name, path)
+        os.replace(temp, path)
     except BaseException:
-        Path(temp_name).unlink(missing_ok=True)
+        temp.unlink(missing_ok=True)
         raise
 
 
