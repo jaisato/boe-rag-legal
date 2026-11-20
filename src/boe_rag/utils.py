@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 import uuid
@@ -42,13 +43,36 @@ def stable_uuid(namespace: str, value: str) -> str:
     return str(uuid.uuid5(uuid.uuid5(uuid.NAMESPACE_URL, namespace), value))
 
 
-def json_dump(path: Path, data: Any) -> None:
+def atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Replace ``path`` atomically through a temporary file unique to this write.
+
+    A fixed temporary name (``<path>.tmp``) is shared by every writer of the
+    same path: two ingestion jobs indexing the same document at once
+    (MAX_INGESTION_WORKERS > 1, a day job overlapping a range job) truncated and
+    wrote the same temporary file, one could rename the other's half-written
+    file into place, and the second rename failed with FileNotFoundError, so the
+    document was reported as failed. The temporary file is removed on failure.
+
+    The temporary file is created like ``open(path, "w")`` would create it
+    (0o666 minus the umask), not with ``tempfile.mkstemp``: mkstemp always uses
+    0o600, and after the rename every document, chunk file and cached response
+    was readable only by its owner instead of following the umask as before.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
-    )
-    temp.replace(path)
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def json_dump(path: Path, data: Any) -> None:
+    text = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def jsonl_write(path: Path, rows: Iterable[dict[str, Any]]) -> int:

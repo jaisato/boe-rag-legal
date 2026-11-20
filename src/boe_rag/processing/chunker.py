@@ -32,8 +32,12 @@ class LegalChunker:
             end = min(len(words), start + self.size_words)
             window = words[start:end]
             if len(window) < self.min_words and windows:
+                # The window starts `overlap_words` before the previous one ends:
+                # append only the words the previous window does not have yet.
+                # Appending the whole window repeated those words when
+                # CHUNK_OVERLAP_WORDS < MIN_CHUNK_WORDS.
                 previous_words = windows[-1].split()
-                windows[-1] = " ".join(previous_words + window)
+                windows[-1] = " ".join(previous_words + window[self.overlap_words :])
                 break
             windows.append(" ".join(window))
             if end >= len(words):

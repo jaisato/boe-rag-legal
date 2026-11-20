@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from boe_rag.models import Chunk, LegalDocument
-from boe_rag.utils import json_dump
+from boe_rag.utils import atomic_write_bytes, json_dump
 
 
 class DocumentRepository:
@@ -32,11 +32,8 @@ class DocumentRepository:
 
     def save_chunks(self, document_id: str, chunks: list[Chunk]) -> Path:
         path = self.chunks_path(document_id)
-        temp = path.with_suffix(".jsonl.tmp")
-        with temp.open("w", encoding="utf-8") as handle:
-            for chunk in chunks:
-                handle.write(chunk.model_dump_json() + "\n")
-        temp.replace(path)
+        payload = "".join(chunk.model_dump_json() + "\n" for chunk in chunks)
+        atomic_write_bytes(path, payload.encode("utf-8"))
         return path
 
     def iter_documents(self) -> Iterator[LegalDocument]:
@@ -61,7 +58,14 @@ class DocumentRepository:
         ]
 
     def count(self) -> dict[str, int]:
+        # /health/ready, /api/v1/stats and `boe-rag health` call this: count the
+        # lines instead of validating every chunk with pydantic (the whole corpus
+        # parsed on every probe, and one unreadable line made readiness fail).
+        chunks = 0
+        for path in self.chunks_dir.glob("*.jsonl"):
+            with path.open("rb") as handle:
+                chunks += sum(1 for line in handle if line.strip())
         return {
             "documents": sum(1 for _ in self.documents_dir.glob("*.json")),
-            "chunks": sum(1 for _ in self.iter_chunks()),
+            "chunks": chunks,
         }

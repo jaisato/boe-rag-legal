@@ -62,3 +62,13 @@ def test_qdrant_date_ordinal_is_stable() -> None:
     assert QdrantVectorStore._date_ordinal("2026-06-20") == 739787
     assert QdrantVectorStore._date_ordinal("20260620") == 739787
     assert QdrantVectorStore._date_ordinal(None) is None
+
+
+def test_short_tail_is_merged_without_repeating_the_overlap() -> None:
+    words = [f"w{index}" for index in range(430)]
+    # Con solape (20) menor que el mínimo (35), la cola de 30 palabras se une al
+    # fragmento anterior: antes se repetían las 20 palabras del solape (450).
+    chunker = LegalChunker(size_words=420, overlap_words=20, min_words=35)
+    assert chunker._windows(" ".join(words)) == [" ".join(words)]
+    no_overlap = LegalChunker(size_words=420, overlap_words=0, min_words=35)
+    assert no_overlap._windows(" ".join(words)) == [" ".join(words)]
