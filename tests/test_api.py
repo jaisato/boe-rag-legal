@@ -131,3 +131,16 @@ def test_oversized_bodies_are_rejected_before_authentication(monkeypatch) -> Non
         # Un cuerpo normal sigue llegando a la autenticación.
         small = client.post("/api/v1/search", json={"query": "protección de datos"})
         assert small.status_code == 401
+
+
+def test_local_ingest_path_with_nul_byte_is_400_not_500(monkeypatch) -> None:
+    from boe_rag import api
+
+    submitted = []
+    monkeypatch.setattr(api.jobs, "submit", lambda kind, task: submitted.append(kind))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for path in ("inbox/\x00x", f"{api.settings.data_dir}/inbox\x00"):
+            response = client.post("/api/v1/ingest/local", json={"path": path})
+            # Antes: 500 del manejador genérico ("embedded null byte").
+            assert response.status_code == 400, (path, response.text)
+    assert submitted == []
