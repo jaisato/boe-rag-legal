@@ -35,7 +35,13 @@ vector = [
 ]
 ml = [
   "accelerate>=1.2,<2",
-  "datasets>=3.2,<5",
+  # datasets < 5.0.1: PYSEC-2026-3716 (path traversal en los builders de carpetas) y
+  # retiene fsspec <= 2026.2.0 (PYSEC-2026-4217). training.py solo usa from_dict/map.
+  "datasets>=5.0.1,<6",
+  # datasets 4 limitaba huggingface-hub a < 2 y la 5 admite la 2.x, pero
+  # sentence-transformers 5.x es anterior a hub 2.0 y la 6.0 la excluye: se mantiene
+  # la 1.x que se instalaba hasta ahora.
+  "huggingface-hub>=1.31,<2",
   "peft>=0.14,<1",
   "sentence-transformers>=5,<6",
   "torch>=2.6,<3",
@@ -49,7 +55,9 @@ dev = [
 ]
 all = [
   "accelerate>=1.2,<2",
-  "datasets>=3.2,<5",
+  # Mismos límites que en `ml` (ver allí).
+  "datasets>=5.0.1,<6",
+  "huggingface-hub>=1.31,<2",
   "pgvector>=0.4,<1",
   "psycopg[binary,pool]>=3.2,<4",
   "qdrant-client>=1.14,<2",
