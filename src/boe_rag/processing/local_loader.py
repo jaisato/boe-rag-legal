@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import hashlib
 import logging
 import mimetypes
@@ -27,6 +28,36 @@ SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | TEXT_EXTENSIONS | HTML_EXTENSIONS | XM
 
 def _is_within(item: Path, root: Path) -> bool:
     return item == root or root in item.parents
+
+
+def decode_text(raw: bytes) -> str:
+    """Texto de un fichero local: UTF-8 (con o sin BOM), UTF-16 con BOM o Windows-1252.
+
+    Antes se leía con ``read_text(encoding="utf-8", errors="replace")``: un .txt,
+    .md, .csv o .html guardado en Windows-1252/Latin-1 (lo habitual en documentos
+    jurídicos antiguos hechos en Windows) perdía cada tilde y cada eñe
+    («Artículo» -> «Art�culo»), con lo que tampoco se extraía el número de
+    artículo; un UTF-16 (Bloc de notas «Unicode», ``Out-File`` de PowerShell 5)
+    salía ilegible, y el BOM de UTF-8 se quedaba al principio del texto.
+
+    Un UTF-8 con algún byte suelto inválido se sigue leyendo como UTF-8 (solo se
+    sustituye ese byte): pasa a Windows-1252 cuando los caracteres no ASCII
+    válidos no superan a los inválidos, salvo que lleve el BOM de UTF-8.
+    """
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    as_utf8 = raw.decode("utf-8-sig", errors="replace")
+    if raw.startswith(codecs.BOM_UTF8):
+        return as_utf8
+    invalid = as_utf8.count("�")
+    valid_non_ascii = sum(1 for char in as_utf8 if ord(char) > 127) - invalid
+    if valid_non_ascii > invalid:
+        return as_utf8
+    return raw.decode("cp1252", errors="replace")
 
 
 class LocalDocumentLoader:
@@ -231,7 +262,7 @@ class LocalDocumentLoader:
     def _load_markup(self, source: Path, path: Path, doc_id: str) -> list[LegalSection]:
         from bs4 import BeautifulSoup
 
-        content = source.read_text(encoding="utf-8", errors="replace")
+        content = decode_text(source.read_bytes())
         parser = "xml" if path.suffix.lower() == ".xml" else "html.parser"
         soup = BeautifulSoup(content, parser)
         sections: list[LegalSection] = []
@@ -264,6 +295,6 @@ class LocalDocumentLoader:
         return sections
 
     def _load_text(self, source: Path, path: Path, doc_id: str) -> list[LegalSection]:
-        text = source.read_text(encoding="utf-8", errors="replace")
+        text = decode_text(source.read_bytes())
         clean = clean_text(text)
         return [self._section(doc_id, 0, path.stem, clean)] if clean else []
