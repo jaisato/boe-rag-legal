@@ -31,7 +31,7 @@ def _is_within(item: Path, root: Path) -> bool:
 
 
 def decode_text(raw: bytes) -> str:
-    """Texto de un fichero local: UTF-8 (con o sin BOM), UTF-16 con BOM o Windows-1252.
+    """Texto de un fichero local: UTF-8 (con o sin BOM), UTF-16 (con o sin BOM) o Windows-1252.
 
     Antes se leía con ``read_text(encoding="utf-8", errors="replace")``: un .txt,
     .md, .csv o .html guardado en Windows-1252/Latin-1 (lo habitual en documentos
@@ -46,6 +46,14 @@ def decode_text(raw: bytes) -> str:
     """
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="replace")
+    # UTF-16 sin BOM (iconv, exportaciones de .NET o SQL Server): el byte alto de casi
+    # todos los caracteres es NUL, y ni UTF-8 ni Windows-1252 llevan NUL en un texto.
+    # shortcut: solo alfabeto latino (byte alto NUL); otros alfabetos necesitan el BOM.
+    sample = raw[:4096]
+    pairs = len(sample) // 2
+    for high, encoding in ((1, "utf-16-le"), (0, "utf-16-be")):
+        if sample[high::2].count(0) > pairs // 2 and sample[1 - high :: 2].count(0) * 10 < pairs:
+            return raw.decode(encoding, errors="replace")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:

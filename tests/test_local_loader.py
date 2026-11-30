@@ -176,6 +176,9 @@ ARTICULO = "Artículo 5. Régimen jurídico.\n\nEl año fiscal de la compañía 
         ("utf16.txt", ARTICULO.encode("utf-16")),
         ("bom.md", b"\xef\xbb\xbf" + ARTICULO.encode("utf-8")),
         ("tabla.csv", ARTICULO.encode("cp1252")),
+        # UTF-16 sin BOM (iconv, exportaciones de .NET): antes, un NUL entre cada letra.
+        ("utf16le_sin_bom.txt", ARTICULO.encode("utf-16-le")),
+        ("utf16be_sin_bom.txt", ARTICULO.encode("utf-16-be")),
     ],
 )
 def test_load_text_keeps_accents_in_windows_1252_utf16_and_bom_files(
