@@ -1,3 +1,6 @@
+import sys
+
+import pytest
 from fastapi.testclient import TestClient
 
 from boe_rag.api import app
@@ -131,3 +134,31 @@ def test_oversized_bodies_are_rejected_before_authentication(monkeypatch) -> Non
         # Un cuerpo normal sigue llegando a la autenticación.
         small = client.post("/api/v1/search", json={"query": "protección de datos"})
         assert small.status_code == 401
+
+
+def test_local_ingest_path_with_nul_byte_is_400_not_500(monkeypatch) -> None:
+    from boe_rag import api
+
+    submitted = []
+    monkeypatch.setattr(api.jobs, "submit", lambda kind, task: submitted.append(kind))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for path in ("inbox/\x00x", f"{api.settings.data_dir}/inbox\x00"):
+            response = client.post("/api/v1/ingest/local", json={"path": path})
+            # Antes: 500 del manejador genérico ("embedded null byte").
+            assert response.status_code == 400, (path, response.text)
+    assert submitted == []
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 13), reason="desde 3.13 resolve() no lanza con un bucle")
+def test_local_ingest_path_with_symlink_loop_is_400_not_500(tmp_path, monkeypatch) -> None:
+    from boe_rag import api
+
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    monkeypatch.setattr(api.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(api.jobs, "submit", lambda kind, task: pytest.fail("no debe encolarse"))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for path in ("loop", "loop/x"):
+            response = client.post("/api/v1/ingest/local", json={"path": path})
+            # Hasta Python 3.12 resolve() lanza RuntimeError("Symlink loop from ..."): era un
+            # 500 del manejador genérico, con la ruta absoluta del servidor en el detalle.
+            assert response.status_code == 400, (path, response.text)

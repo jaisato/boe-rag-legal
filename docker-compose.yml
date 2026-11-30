@@ -35,7 +35,7 @@ services:
     networks: [boe_net]
 
   qdrant:
-    image: qdrant/qdrant:v1.18.2
+    image: qdrant/qdrant:v1.18.3
     profiles: [qdrant]
     volumes:
       - qdrant_data:/qdrant/storage
@@ -47,7 +47,7 @@ services:
     networks: [boe_net]
 
   postgres:
-    image: pgvector/pgvector:0.8.3-pg18-trixie
+    image: pgvector/pgvector:0.8.7-pg18-trixie
     profiles: [pgvector]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-boe}
@@ -66,7 +66,7 @@ services:
     networks: [boe_net]
 
   ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.30.10}
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.30.11}
     profiles: [llm]
     volumes:
       - ollama_data:/root/.ollama

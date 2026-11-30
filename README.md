@@ -434,13 +434,13 @@ QDRANT_URL=http://qdrant:6333
 COLLECTION_NAME=boe_legal_chunks
 ```
 
-La imagen Compose está fijada a `qdrant/qdrant:v1.18.2`. Para producción, fija además
+La imagen Compose está fijada a `qdrant/qdrant:v1.18.3`. Para producción, fija además
 el digest de imagen, configura autenticación/TLS y no expongas los puertos de Qdrant a
 una red no confiable.
 
 ## PostgreSQL + pgvector
 
-El servicio usa `pgvector/pgvector:0.8.3-pg18-trixie`. Por tratarse de PostgreSQL 18, el
+El servicio usa `pgvector/pgvector:0.8.7-pg18-trixie`. Por tratarse de PostgreSQL 18, el
 volumen persistente se monta en `/var/lib/postgresql`, conforme al layout de la imagen
 oficial. La aplicación crea la extensión, tabla, índices B-tree y HNSW automáticamente,
 y comprueba la dimensión `vector(n)` existente.
@@ -453,6 +453,10 @@ COLLECTION_NAME=boe_legal_chunks
 
 La tabla usa `JSONB` para conservar el chunk completo y columnas separadas para filtros
 frecuentes. `migrations/001_pgvector.sql` documenta el esquema de referencia.
+
+Al cambiar a una imagen con una versión nueva de pgvector sobre un volumen existente, la
+aplicación no actualiza la extensión (`CREATE EXTENSION IF NOT EXISTS` no la toca):
+ejecuta una vez `ALTER EXTENSION vector UPDATE;` en la base de datos.
 
 Cambia las credenciales predeterminadas antes de cualquier despliegue compartido:
 
@@ -503,11 +507,11 @@ para validar ingesta y retrieval.
 
 ### Ollama
 
-La imagen está fijada a `ollama/ollama:0.30.10` mediante `OLLAMA_IMAGE`; puedes cambiar
+La imagen está fijada a `ollama/ollama:0.30.11` mediante `OLLAMA_IMAGE`; puedes cambiar
 la etiqueta explícitamente en `.env`.
 
 ```dotenv
-OLLAMA_IMAGE=ollama/ollama:0.30.10
+OLLAMA_IMAGE=ollama/ollama:0.30.11
 LLM_PROVIDER=ollama
 LLM_MODEL=qwen3:8b
 LLM_BASE_URL=http://ollama:11434

@@ -164,3 +164,74 @@ def test_failed_snapshot_close_leaves_no_temp_file(
     with pytest.raises(OSError, match="no space left"):
         loader.load(inbox / "ok.txt", allowed_root=root)
     assert list(snapshots.iterdir()) == []
+
+
+ARTICULO = "Artículo 5. Régimen jurídico.\n\nEl año fiscal de la compañía empieza en enero."
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("cp1252.txt", ARTICULO.encode("cp1252")),
+        ("utf16.txt", ARTICULO.encode("utf-16")),
+        ("bom.md", b"\xef\xbb\xbf" + ARTICULO.encode("utf-8")),
+        ("tabla.csv", ARTICULO.encode("cp1252")),
+        # UTF-16 sin BOM (iconv, exportaciones de .NET): antes, un NUL entre cada letra.
+        ("utf16le_sin_bom.txt", ARTICULO.encode("utf-16-le")),
+        ("utf16be_sin_bom.txt", ARTICULO.encode("utf-16-be")),
+    ],
+)
+def test_load_text_keeps_accents_in_windows_1252_utf16_and_bom_files(
+    tmp_path: Path, name: str, raw: bytes
+) -> None:
+    # Antes, read_text(errors="replace"): «Art�culo 5. R�gimen jur�dico», sin número de
+    # artículo; el UTF-16 ilegible y el BOM de UTF-8 al principio del texto.
+    path = tmp_path / name
+    path.write_bytes(raw)
+    document = LocalDocumentLoader(Settings(data_dir=tmp_path, ocr_backend="off")).load(path)
+    (section,) = document.sections
+    assert section.text.startswith("Artículo 5. Régimen jurídico.")
+    assert "año fiscal de la compañía" in section.text
+    assert section.article_number == "5"
+
+
+def test_load_text_with_one_invalid_utf8_byte_stays_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "roto.txt"
+    path.write_bytes(ARTICULO.encode("utf-8") + b" \xff fin")
+    document = LocalDocumentLoader(Settings(data_dir=tmp_path, ocr_backend="off")).load(path)
+    # No se reinterpreta entero como Windows-1252 («ArtÃ­culo»): solo se sustituye ese byte.
+    assert document.text.startswith("Artículo 5.")
+    assert document.text.endswith("� fin")
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        (
+            "pagina.html",
+            (
+                "<html><head><meta charset='windows-1252'></head><body>"
+                "<h1>Artículo 7. Señalamientos</h1><p>La compañía y el año judicial.</p>"
+                "</body></html>"
+            ).encode("cp1252"),
+        ),
+        (
+            "norma.xml",
+            (
+                '<?xml version="1.0" encoding="ISO-8859-1"?>'
+                "<documento><h1>Artículo 7. Señalamientos</h1>"
+                "<p>La compañía y el año judicial.</p></documento>"
+            ).encode("latin-1"),
+        ),
+    ],
+)
+def test_load_markup_keeps_accents_in_windows_1252_and_latin1(
+    tmp_path: Path, name: str, raw: bytes
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(raw)
+    document = LocalDocumentLoader(Settings(data_dir=tmp_path, ocr_backend="off")).load(path)
+    (section,) = document.sections
+    assert section.title == "Artículo 7. Señalamientos"
+    assert section.article_number == "7"
+    assert "La compañía y el año judicial." in section.text
