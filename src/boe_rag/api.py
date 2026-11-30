@@ -247,9 +247,10 @@ def _safe_local_path(raw: str) -> Path:
         candidate = base / candidate
     try:
         resolved = candidate.resolve()
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         # Un NUL en la ruta ("inbox/\u0000x" es JSON válido): resolve() lanza
         # ValueError (embedded null byte), que acababa en el manejador genérico (500).
+        # RuntimeError: bucle de enlaces simbólicos (resolve() hasta Python 3.12).
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Local ingestion path is not a valid path",
