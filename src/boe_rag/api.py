@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -29,7 +29,7 @@ from boe_rag.logging import configure_logging
 from boe_rag.models import JobStatus, SearchFilters
 from boe_rag.rag import RAGService
 from boe_rag.runtime import get_runtime
-from boe_rag.utils import parse_iso_date
+from boe_rag.utils import clean_text, parse_iso_date
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -43,17 +43,36 @@ INGESTION_JOBS = Counter("boe_rag_ingestion_jobs_total", "Ingestion jobs", ["kin
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
 
+def _query_not_blank(value: str) -> str:
+    # RAGService.search limpia la consulta (clean_text) y lanza ValueError si queda
+    # vacía: "   " o "  " pasaban min_length=2 y acababan en un 500 del
+    # manejador genérico. Se rechazan aquí, como el resto de entradas inválidas (422).
+    if not clean_text(value):
+        raise ValueError("query must contain text, not only whitespace")
+    return value
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=4000)
     top_k: int = Field(default=8, ge=1, le=50)
     candidate_k: int | None = Field(default=None, ge=1, le=250)
     filters: SearchFilters | None = None
 
+    @field_validator("query")
+    @classmethod
+    def query_not_blank(cls, value: str) -> str:
+        return _query_not_blank(value)
+
 
 class QueryRequest(BaseModel):
     query: str = Field(min_length=2, max_length=4000)
     top_k: int = Field(default=8, ge=1, le=30)
     filters: SearchFilters | None = None
+
+    @field_validator("query")
+    @classmethod
+    def query_not_blank(cls, value: str) -> str:
+        return _query_not_blank(value)
 
 
 class DayIngestRequest(BaseModel):
