@@ -12,9 +12,17 @@ license = {text = "MIT"}
 authors = [{name = "BOE RAG Legal contributors"}]
 dependencies = [
   "beautifulsoup4>=4.12,<5",
-  "fastapi>=0.128,<1",
+  # Suelos de seguridad. fastapi < 0.133 acotaba starlette por debajo de 0.51 y
+  # starlette < 1.3.1 tiene avisos publicados; entre ellos, el Range de
+  # FileResponse en tiempo cuadrático (CVE-2025-62727), alcanzable sin clave en
+  # "/" y /static. api.py importa starlette directamente.
+  "fastapi>=0.133,<1",
+  "starlette>=1.3.1,<2",
   "httpx>=0.28,<1",
-  "lxml>=5,<7",
+  # lxml < 6.1 resuelve entidades externas por defecto en iterparse() y
+  # ETCompatXMLParser (CVE-2026-41066). safe_xml_root las desactiva y el árbol
+  # "xml" de BeautifulSoup usa XMLParser; el suelo deja fuera esas versiones.
+  "lxml>=6.1,<7",
   "numpy>=2,<3",
   "prometheus-client>=0.21,<1",
   "pydantic>=2.10,<3",
@@ -48,8 +56,12 @@ ml = [
   "transformers>=4.48,<6",
 ]
 dev = [
+  # starlette.testclient usa httpx2 si está instalado; con solo httpx (dependencia
+  # de la aplicación) avisa de que está obsoleto y dejará de admitirlo.
+  "httpx2>=2.12,<3",
   "mypy>=1.14,<2",
-  "pytest>=8.3,<10",
+  # pytest < 9.0.3: directorios /tmp/pytest-of-{usuario} predecibles (CVE-2025-71176).
+  "pytest>=9.0.3,<10",
   "pytest-cov>=6,<8",
   "ruff>=0.9,<1",
 ]

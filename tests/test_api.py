@@ -162,3 +162,13 @@ def test_local_ingest_path_with_symlink_loop_is_400_not_500(tmp_path, monkeypatc
             # Hasta Python 3.12 resolve() lanza RuntimeError("Symlink loop from ..."): era un
             # 500 del manejador genérico, con la ruta absoluta del servidor en el detalle.
             assert response.status_code == 400, (path, response.text)
+
+
+def test_blank_queries_are_422_not_500() -> None:
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for endpoint in ("/api/v1/search", "/api/v1/query"):
+            for query in ("   ", "  ", "\t\n"):
+                response = client.post(endpoint, json={"query": query})
+                # Antes pasaban min_length=2 y RAGService.search lanzaba ValueError
+                # ("Query cannot be empty"): un 500 del manejador genérico.
+                assert response.status_code == 422, (endpoint, repr(query), response.text)
