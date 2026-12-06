@@ -132,7 +132,10 @@ class RAGService:
         generation_start = time.perf_counter()
         extra: dict[str, str] = {}
         cited = hits
-        if self.generator is None:
+        if self.generator is None or not hits:
+            # Sin fragmentos recuperados (índice vacío o filtros sin coincidencias) no
+            # se llama al LLM: con un contexto vacío respondía de memoria, sin citas,
+            # y esa respuesta se devolvía como si tuviera respaldo documental.
             answer = self._extractive_answer(hits)
             model = "extractive/no-llm"
         else:

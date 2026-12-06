@@ -162,7 +162,9 @@ citas. Esto permite validar recuperación y trazabilidad antes de introducir gen
 Con un LLM configurado, si este falla (caído, timeout, error HTTP, respuesta vacía o mal
 formada) `/api/v1/query` devuelve igualmente la respuesta extractiva con
 `model: "extractive/fallback"` y un aviso en `warning`; `LLM_FALLBACK_EXTRACTIVE=false`
-devuelve el error en su lugar.
+devuelve el error en su lugar. Si la recuperación no devuelve ningún fragmento (índice
+vacío o filtros sin coincidencias) no se llama al LLM: la respuesta indica que no hay
+respaldo documental, sin citas y con `model: "extractive/no-llm"`.
 
 ## GPU NVIDIA en WSL2
 

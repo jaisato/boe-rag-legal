@@ -200,3 +200,28 @@ def test_citations_only_list_fragments_that_fit_in_the_llm_context(tmp_path: Pat
     assert blocks_in_prompt == 1
     assert len(answer.citations) == blocks_in_prompt
     assert answer.answer.endswith("Fuentes recuperadas: [1]")
+
+
+def test_no_hits_do_not_call_the_llm(tmp_path: Path) -> None:
+    from boe_rag.models import SearchFilters
+
+    runtime = _runtime_with_doc(tmp_path)
+
+    class _MustNotBeCalled:
+        model_name = "fake/llm"
+        calls = 0
+
+        def generate(self, system: str, user: str) -> str:
+            type(self).calls += 1
+            return "Respuesta de memoria sin respaldo documental."
+
+    service = RAGService(runtime, generator=_MustNotBeCalled())
+    # Filtro sin coincidencias: no se recupera ningún fragmento.
+    answer = service.answer(
+        "¿Qué dice el artículo 14?", filters=SearchFilters(document_ids=["BOE-A-2000-1"])
+    )
+    # Antes el LLM recibía un contexto vacío y su respuesta salía sin citas.
+    assert _MustNotBeCalled.calls == 0
+    assert answer.citations == []
+    assert answer.model == "extractive/no-llm"
+    assert "No se encontraron fragmentos" in answer.answer
