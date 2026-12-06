@@ -8,6 +8,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from boe_rag.config import get_settings
@@ -49,11 +50,13 @@ def _print_ingestion(results: list[IngestionResult]) -> None:
     table.add_column("Detalle")
     for result in results:
         style = "green" if result.status == "indexed" else "yellow" if result.status == "skipped" else "red"
+        # Identificadores y mensajes de error son texto ajeno: sin escape, rich
+        # interpreta "[algo]" como marcado (lo borra) y "[/algo]" aborta la salida.
         table.add_row(
-            result.document_id,
+            escape(result.document_id),
             f"[{style}]{result.status}[/{style}]",
             str(result.chunks),
-            result.message,
+            escape(result.message),
         )
     console.print(table)
     failed = sum(result.status == "failed" for result in results)
@@ -176,15 +179,20 @@ def ask(
     answer = RAGService(get_runtime()).answer(
         query, top_k=top_k, filters=SearchFilters(source=source)
     )
-    console.rule(answer.query)
-    console.print(answer.answer)
+    # La pregunta, la respuesta (del LLM o extractos literales) y los datos de las
+    # fuentes se muestran literales: rich trataba "[sic]" o "[texto](url)" como
+    # marcado y los quitaba de la respuesta, y un "[/...]" abortaba con MarkupError.
+    console.rule(escape(answer.query))
+    console.print(answer.answer, markup=False)
     console.rule("Fuentes")
     for citation in answer.citations:
         console.print(
-            f"[{citation.number}] [bold]{citation.title}[/bold] — {citation.section_title}\n"
-            f"    {citation.source_url or citation.document_id} (score={citation.score:.3f})"
+            f"[{citation.number}] [bold]{escape(citation.title)}[/bold] — "
+            f"{escape(citation.section_title)}\n"
+            f"    {escape(citation.source_url or citation.document_id)} "
+            f"(score={citation.score:.3f})"
         )
-    console.print(f"\n[yellow]{answer.warning}[/yellow]")
+    console.print(f"\n[yellow]{escape(answer.warning)}[/yellow]")
 
 
 @app.command("dataset-build")
